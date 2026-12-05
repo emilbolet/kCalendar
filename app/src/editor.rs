@@ -1,0 +1,652 @@
+//! The event editor's logic without Slint types: filling the form from an event, reading it back
+//! into one, validation and the repeat presets. Times in the form are local wall clock.
+
+use calendula_core::model::{local_timezone, Event, When};
+use chrono::{
+    DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc,
+};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Repeat {
+    None,
+    Daily,
+    /// On the start's weekday.
+    Weekly,
+    Weekdays,
+    /// On the start's day of the month.
+    Monthly,
+    Yearly,
+    /// Any other rule, as text without COUNT/UNTIL.
+    Custom(String),
+}
+
+/// The order of the repeat choices in the form (index = position).
+pub const REPEAT_KINDS: usize = 7;
+
+impl Repeat {
+    pub fn index(&self) -> usize {
+        match self {
+            Repeat::None => 0,
+            Repeat::Daily => 1,
+            Repeat::Weekly => 2,
+            Repeat::Weekdays => 3,
+            Repeat::Monthly => 4,
+            Repeat::Yearly => 5,
+            Repeat::Custom(_) => 6,
+        }
+    }
+
+    pub fn from_index(i: usize, custom: &str) -> Repeat {
+        match i {
+            1 => Repeat::Daily,
+            2 => Repeat::Weekly,
+            3 => Repeat::Weekdays,
+            4 => Repeat::Monthly,
+            5 => Repeat::Yearly,
+            6 => Repeat::Custom(custom.to_string()),
+            _ => Repeat::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ends {
+    Never,
+    /// Last day with an occurrence (inclusive).
+    Until(NaiveDate),
+    Count(u32),
+}
+
+/// What the form shows. Dates and times are local; `end_date` of an all-day event is its last day.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Form {
+    pub title: String,
+    pub calendar_id: i64,
+    pub all_day: bool,
+    pub start_date: NaiveDate,
+    pub start_time: String,
+    pub end_date: NaiveDate,
+    pub end_time: String,
+    pub repeat: Repeat,
+    pub ends: Ends,
+    pub location: String,
+    pub notes: String,
+}
+
+pub fn fmt_time(t: NaiveTime) -> String {
+    t.format("%H:%M").to_string()
+}
+
+/// "9", "930", "0930", "9:30", "9.30", "09 30" → 09:30. `None` when it is not a time.
+pub fn parse_time(text: &str) -> Option<NaiveTime> {
+    let t: String = text
+        .trim()
+        .chars()
+        .map(|c| if c == '.' || c == ' ' { ':' } else { c })
+        .collect();
+    let (h, m) = match t.split_once(':') {
+        Some((h, m)) => (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?),
+        None if !t.is_empty() && t.len() <= 2 => (t.parse().ok()?, 0),
+        None if t.len() == 3 || t.len() == 4 => {
+            let (h, m) = t.split_at(t.len() - 2);
+            (h.parse().ok()?, m.parse().ok()?)
+        }
+        None => return None,
+    };
+    NaiveTime::from_hms_opt(h, m, 0)
+}
+
+const DAY_CODES: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
+
+/// The rule for a preset on a start date. Empty for `None`.
+pub fn preset_rule(repeat: &Repeat, start: NaiveDate) -> String {
+    match repeat {
+        Repeat::None => String::new(),
+        Repeat::Daily => "FREQ=DAILY".into(),
+        Repeat::Weekly => format!(
+            "FREQ=WEEKLY;BYDAY={}",
+            DAY_CODES[start.weekday().num_days_from_monday() as usize]
+        ),
+        Repeat::Weekdays => "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR".into(),
+        Repeat::Monthly => format!("FREQ=MONTHLY;BYMONTHDAY={}", start.day()),
+        Repeat::Yearly => format!(
+            "FREQ=YEARLY;BYMONTH={};BYMONTHDAY={}",
+            start.month(),
+            start.day()
+        ),
+        Repeat::Custom(rule) => normalise_custom(rule),
+    }
+}
+
+fn normalise_custom(rule: &str) -> String {
+    let (base, _) = split_rule(rule.trim().trim_start_matches("RRULE:"));
+    base.to_ascii_uppercase()
+}
+
+/// The labels of the repeat choices, which name the start's weekday and date.
+pub fn repeat_labels(start: NaiveDate) -> [String; REPEAT_KINDS] {
+    [
+        "Does not repeat".into(),
+        "Every day".into(),
+        format!("Every week on {}", start.format("%A")),
+        "Every weekday (Mon–Fri)".into(),
+        format!("Every month on day {}", start.day()),
+        format!("Every year on {}", start.format("%-d %B")),
+        "Custom rule…".into(),
+    ]
+}
+
+/// A rule without COUNT and UNTIL, and how it ends.
+pub fn split_rule(rule: &str) -> (String, Ends) {
+    let mut base = Vec::new();
+    let mut ends = Ends::Never;
+    for part in rule.split(';').filter(|p| !p.is_empty()) {
+        let (k, v) = part.split_once('=').unwrap_or((part, ""));
+        match k.to_ascii_uppercase().as_str() {
+            "COUNT" => {
+                if let Ok(n) = v.parse() {
+                    ends = Ends::Count(n);
+                }
+            }
+            "UNTIL" => {
+                if let Some(d) = v
+                    .get(..8)
+                    .and_then(|d| NaiveDate::parse_from_str(d, "%Y%m%d").ok())
+                {
+                    ends = Ends::Until(d);
+                }
+            }
+            _ => base.push(part.to_string()),
+        }
+    }
+    (base.join(";"), ends)
+}
+
+fn join_rule(base: &str, ends: &Ends) -> String {
+    match ends {
+        Ends::Never => base.to_string(),
+        Ends::Count(n) => format!("{base};COUNT={n}"),
+        Ends::Until(d) => format!("{base};UNTIL={}T235959Z", d.format("%Y%m%d")),
+    }
+}
+
+/// Which preset a stored rule is, seen from the start date it is shown with.
+pub fn classify(rule: Option<&str>, start: NaiveDate) -> (Repeat, Ends) {
+    let Some(rule) = rule.filter(|r| !r.trim().is_empty()) else {
+        return (Repeat::None, Ends::Never);
+    };
+    let (base, ends) = split_rule(rule.trim().trim_start_matches("RRULE:"));
+    let preset = [
+        Repeat::Daily,
+        Repeat::Weekly,
+        Repeat::Weekdays,
+        Repeat::Monthly,
+        Repeat::Yearly,
+    ]
+    .into_iter()
+    .find(|p| preset_rule(p, start).eq_ignore_ascii_case(&base));
+    (preset.unwrap_or(Repeat::Custom(base)), ends)
+}
+
+impl Form {
+    /// A new event at `start` (local), one hour long.
+    pub fn new_at(start: NaiveDateTime, calendar_id: i64) -> Form {
+        let end = start + Duration::hours(1);
+        Form {
+            title: String::new(),
+            calendar_id,
+            all_day: false,
+            start_date: start.date(),
+            start_time: fmt_time(start.time()),
+            end_date: end.date(),
+            end_time: fmt_time(end.time()),
+            repeat: Repeat::None,
+            ends: Ends::Never,
+            location: String::new(),
+            notes: String::new(),
+        }
+    }
+
+    /// The form for `ev`, showing `occurrence` (the clicked one of a series) or the event itself.
+    pub fn from_event<Z: TimeZone>(ev: &Event, occurrence: Option<&When>, zone: &Z) -> Form {
+        let when = occurrence.unwrap_or(&ev.when);
+        let (all_day, s, e) = match when {
+            When::Timed { start, end, .. } => (
+                false,
+                start.with_timezone(zone).naive_local(),
+                end.with_timezone(zone).naive_local(),
+            ),
+            When::AllDay { start, end } => (
+                true,
+                start.and_time(NaiveTime::MIN),
+                // the form shows the last day
+                (*end - Duration::days(1))
+                    .max(*start)
+                    .and_time(NaiveTime::MIN),
+            ),
+        };
+        let (repeat, ends) = classify(ev.rrule.as_deref(), s.date());
+        let nine = NaiveTime::from_hms_opt(9, 0, 0).unwrap();
+        Form {
+            title: ev.title.clone(),
+            calendar_id: ev.calendar_id,
+            all_day,
+            start_date: s.date(),
+            start_time: fmt_time(if all_day { nine } else { s.time() }),
+            end_date: e.date(),
+            end_time: fmt_time(if all_day {
+                nine + Duration::hours(1)
+            } else {
+                e.time()
+            }),
+            repeat,
+            ends,
+            location: ev.location.clone(),
+            notes: ev.description.clone(),
+        }
+    }
+
+    fn start(&self) -> Option<NaiveDateTime> {
+        Some(self.start_date.and_time(parse_time(&self.start_time)?))
+    }
+
+    fn end(&self) -> Option<NaiveDateTime> {
+        Some(self.end_date.and_time(parse_time(&self.end_time)?))
+    }
+
+    /// The start moved from `old_start`: move the end by as much, so the length stays.
+    pub fn start_moved(&mut self, old_start: NaiveDateTime) {
+        let (Some(new), Some(end)) = (self.start(), self.end()) else {
+            return;
+        };
+        if self.all_day {
+            let days = self.end_date - old_start.date();
+            self.end_date = self.start_date + days.max(Duration::zero());
+        } else {
+            let end = end + (new - old_start);
+            self.end_date = end.date();
+            self.end_time = fmt_time(end.time());
+        }
+    }
+
+    /// Where the start is now (for `start_moved` later); `None` while the time is mistyped.
+    pub fn start_point(&self) -> Option<NaiveDateTime> {
+        if self.all_day {
+            Some(self.start_date.and_time(NaiveTime::MIN))
+        } else {
+            self.start()
+        }
+    }
+
+    /// The event this form describes. `orig` is the event being edited (kept: server id, attendees,
+    /// kMeet link, reminder, its time zone); for a series `occurrence` is the one that was opened, and
+    /// the whole series moves by as much as that occurrence was moved. Times are read in `zone`.
+    pub fn to_event<Z: TimeZone>(
+        &self,
+        orig: Option<&Event>,
+        occurrence: Option<&When>,
+        zone: &Z,
+    ) -> Result<Event, String> {
+        let base = match &self.repeat {
+            Repeat::Custom(r) if !r.to_ascii_uppercase().contains("FREQ=") => {
+                return Err(
+                    "A custom repeat rule needs FREQ=… (RFC 5545), e.g. FREQ=WEEKLY;INTERVAL=2"
+                        .into(),
+                )
+            }
+            r => preset_rule(r, self.start_date),
+        };
+        if let Ends::Until(d) = self.ends {
+            if !base.is_empty() && d < self.start_date {
+                return Err("The repeat must end after the first time.".into());
+            }
+        }
+        let when = if self.all_day {
+            if self.end_date < self.start_date {
+                return Err("The event must end after it starts.".into());
+            }
+            When::AllDay {
+                start: self.start_date,
+                end: self.end_date + Duration::days(1),
+            }
+        } else {
+            let (Some(s), Some(e)) = (self.start(), self.end()) else {
+                return Err("Please enter times as HH:MM.".into());
+            };
+            if e <= s {
+                return Err("The event must end after it starts.".into());
+            }
+            let tz = match orig.map(|o| &o.when) {
+                Some(When::Timed { tz, .. }) => tz.clone(),
+                _ => local_timezone(),
+            };
+            When::Timed {
+                start: instant(s, zone),
+                end: instant(e, zone),
+                tz,
+            }
+        };
+
+        let mut ev = orig.cloned().unwrap_or_else(|| Event {
+            server_id: None,
+            calendar_id: self.calendar_id,
+            title: String::new(),
+            description: String::new(),
+            location: String::new(),
+            when: when.clone(),
+            rrule: None,
+            meet_url: None,
+            attendees: vec![],
+            reminder_minutes: None,
+        });
+        ev.when = match (orig, occurrence) {
+            (Some(o), Some(occ)) if o.is_recurring() => shift_series(&o.when, occ, &when),
+            _ => when,
+        };
+        ev.title = match self.title.trim() {
+            "" => "New event".into(),
+            t => t.to_string(),
+        };
+        ev.calendar_id = self.calendar_id;
+        ev.location = self.location.trim().to_string();
+        ev.description = self.notes.clone();
+        // an unchanged rule stays as written (its parameter order, a lower-case FREQ ...)
+        let unchanged = orig.and_then(|o| o.rrule.as_deref()).filter(|old| {
+            !base.is_empty()
+                && classify(Some(old), self.start_date) == (self.repeat.clone(), self.ends.clone())
+        });
+        ev.rrule = match unchanged {
+            Some(old) => Some(old.to_string()),
+            None => (!base.is_empty()).then(|| join_rule(&base, &self.ends)),
+        };
+        Ok(ev)
+    }
+}
+
+/// Local wall clock to an instant; in a gap (spring forward) the next valid time.
+fn instant<Z: TimeZone>(t: NaiveDateTime, zone: &Z) -> DateTime<Utc> {
+    zone.from_local_datetime(&t)
+        .earliest()
+        .or_else(|| {
+            zone.from_local_datetime(&(t + Duration::hours(1)))
+                .earliest()
+        })
+        .map(|x| x.with_timezone(&Utc))
+        .unwrap_or_else(|| Utc.from_utc_datetime(&t))
+}
+
+/// A series edited through one occurrence: it moves by as much as that occurrence moved, and takes
+/// the new length. Switching between timed and all-day starts the series at the new time.
+fn shift_series(series: &When, occ: &When, new: &When) -> When {
+    match (series, occ, new) {
+        (
+            When::Timed { start: s0, .. },
+            When::Timed { start: o, .. },
+            When::Timed { start, end, tz },
+        ) => {
+            let start2 = *s0 + (*start - *o);
+            When::Timed {
+                start: start2,
+                end: start2 + (*end - *start),
+                tz: tz.clone(),
+            }
+        }
+        (
+            When::AllDay { start: s0, .. },
+            When::AllDay { start: o, .. },
+            When::AllDay { start, end },
+        ) => {
+            let start2 = *s0 + (*start - *o);
+            When::AllDay {
+                start: start2,
+                end: start2 + (*end - *start),
+            }
+        }
+        _ => new.clone(),
+    }
+}
+
+/// Where a new event made from the toolbar starts: the next full hour today when today is in the
+/// shown week, else 09:00 on the first shown day.
+pub fn new_event_start(now: NaiveDateTime, first: NaiveDate, ndays: i64) -> NaiveDateTime {
+    let today = now.date();
+    if today >= first && today < first + Duration::days(ndays) {
+        now.date().and_time(NaiveTime::MIN) + Duration::hours(now.hour() as i64 + 1)
+    } else {
+        first.and_hms_opt(9, 0, 0).unwrap()
+    }
+}
+
+/// Where a double-click at `hour` (fraction) on day `day` of the week starts an event: the half hour.
+pub fn slot_start(first: NaiveDate, day: i64, hour: f32) -> NaiveDateTime {
+    let half_hours = (hour.clamp(0.0, 23.5) * 2.0).floor() as i64;
+    (first + Duration::days(day)).and_time(NaiveTime::MIN) + Duration::minutes(30 * half_hours)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::FixedOffset;
+
+    fn cet() -> FixedOffset {
+        FixedOffset::east_opt(3600).unwrap()
+    }
+
+    fn d(m: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, m, day).unwrap()
+    }
+
+    fn at(m: u32, day: u32, h: u32, min: u32) -> DateTime<Utc> {
+        cet()
+            .with_ymd_and_hms(2026, m, day, h, min, 0)
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    fn event(rrule: Option<&str>) -> Event {
+        Event {
+            server_id: Some(7),
+            calendar_id: 101,
+            title: "Stand-up".into(),
+            description: "notes".into(),
+            location: "Room 2".into(),
+            when: When::Timed {
+                start: at(11, 30, 9, 30),
+                end: at(11, 30, 9, 45),
+                tz: "Europe/Copenhagen".into(),
+            },
+            rrule: rrule.map(str::to_string),
+            meet_url: Some("https://kmeet.infomaniak.com/x".into()),
+            attendees: vec![],
+            reminder_minutes: Some(5),
+        }
+    }
+
+    #[test]
+    fn times_are_read_leniently() {
+        let t = |h, m| Some(NaiveTime::from_hms_opt(h, m, 0).unwrap());
+        assert_eq!(parse_time("9"), t(9, 0));
+        assert_eq!(parse_time("930"), t(9, 30));
+        assert_eq!(parse_time("0930"), t(9, 30));
+        assert_eq!(parse_time(" 9:30 "), t(9, 30));
+        assert_eq!(parse_time("9.30"), t(9, 30));
+        assert_eq!(parse_time("23 45"), t(23, 45));
+        assert_eq!(parse_time("24:00"), None);
+        assert_eq!(parse_time("9:75"), None);
+        assert_eq!(parse_time("soon"), None);
+        assert_eq!(parse_time(""), None);
+    }
+
+    #[test]
+    fn presets_round_trip() {
+        let wed = d(12, 2);
+        for r in [
+            Repeat::Daily,
+            Repeat::Weekly,
+            Repeat::Weekdays,
+            Repeat::Monthly,
+            Repeat::Yearly,
+        ] {
+            let rule = preset_rule(&r, wed);
+            assert_eq!(classify(Some(&rule), wed), (r, Ends::Never), "{rule}");
+        }
+        assert_eq!(preset_rule(&Repeat::Weekly, wed), "FREQ=WEEKLY;BYDAY=WE");
+        assert_eq!(
+            classify(Some("FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=4"), wed),
+            (
+                Repeat::Custom("FREQ=WEEKLY;BYDAY=MO,WE,FR".into()),
+                Ends::Count(4)
+            )
+        );
+        assert_eq!(
+            classify(Some("FREQ=DAILY;UNTIL=20261231T235959Z"), wed),
+            (Repeat::Daily, Ends::Until(d(12, 31)))
+        );
+        assert_eq!(classify(None, wed), (Repeat::None, Ends::Never));
+        assert_eq!(repeat_labels(wed)[2], "Every week on Wednesday");
+    }
+
+    #[test]
+    fn edit_keeps_what_the_form_does_not_show() {
+        let ev = event(None);
+        let mut f = Form::from_event(&ev, None, &cet());
+        assert_eq!(
+            (f.start_time.as_str(), f.end_time.as_str()),
+            ("09:30", "09:45")
+        );
+        f.title = "  Daily sync ".into();
+        f.end_time = "10:00".into();
+        let out = f.to_event(Some(&ev), None, &cet()).unwrap();
+        assert_eq!(out.title, "Daily sync");
+        assert_eq!(out.server_id, Some(7));
+        assert_eq!(out.meet_url, ev.meet_url);
+        assert_eq!(out.reminder_minutes, Some(5));
+        assert_eq!(
+            out.when,
+            When::Timed {
+                start: at(11, 30, 9, 30),
+                end: at(11, 30, 10, 0),
+                tz: "Europe/Copenhagen".into()
+            }
+        );
+        assert_eq!(out.rrule, None);
+    }
+
+    #[test]
+    fn new_event_and_validation() {
+        let start = d(12, 2).and_hms_opt(14, 0, 0).unwrap();
+        let mut f = Form::new_at(start, 101);
+        assert_eq!(
+            (f.start_time.as_str(), f.end_time.as_str()),
+            ("14:00", "15:00")
+        );
+        let ev = f.to_event(None, None, &cet()).unwrap();
+        assert_eq!(ev.title, "New event");
+        assert_eq!(ev.server_id, None);
+
+        f.end_time = "13:00".into();
+        assert_eq!(
+            f.to_event(None, None, &cet()).unwrap_err(),
+            "The event must end after it starts."
+        );
+        f.end_time = "lunch".into();
+        assert_eq!(
+            f.to_event(None, None, &cet()).unwrap_err(),
+            "Please enter times as HH:MM."
+        );
+        f.end_time = "15:00".into();
+        f.repeat = Repeat::Custom("BYDAY=MO".into());
+        assert!(f.to_event(None, None, &cet()).unwrap_err().contains("FREQ"));
+        f.repeat = Repeat::Daily;
+        f.ends = Ends::Until(d(12, 1));
+        assert!(f.to_event(None, None, &cet()).is_err());
+        f.ends = Ends::Count(3);
+        assert_eq!(
+            f.to_event(None, None, &cet()).unwrap().rrule.as_deref(),
+            Some("FREQ=DAILY;COUNT=3")
+        );
+    }
+
+    #[test]
+    fn all_day_form_shows_the_last_day() {
+        let mut ev = event(None);
+        ev.when = When::AllDay {
+            start: d(12, 4),
+            end: d(12, 6),
+        };
+        let f = Form::from_event(&ev, None, &cet());
+        assert!(f.all_day);
+        assert_eq!((f.start_date, f.end_date), (d(12, 4), d(12, 5)));
+        let out = f.to_event(Some(&ev), None, &cet()).unwrap();
+        assert_eq!(out.when, ev.when);
+    }
+
+    #[test]
+    fn end_follows_the_start() {
+        let mut f = Form::new_at(d(12, 2).and_hms_opt(23, 0, 0).unwrap(), 1);
+        let old = f.start_point().unwrap();
+        f.start_time = "23:30".into();
+        f.start_moved(old);
+        assert_eq!((f.end_date, f.end_time.as_str()), (d(12, 3), "00:30"));
+        let old = f.start_point().unwrap();
+        f.start_date = d(12, 5);
+        f.start_moved(old);
+        assert_eq!((f.end_date, f.end_time.as_str()), (d(12, 6), "00:30"));
+    }
+
+    #[test]
+    fn editing_an_occurrence_moves_the_series() {
+        let ev = event(Some("FREQ=DAILY"));
+        // the occurrence of Wednesday 2 December, moved from 09:30 to 10:00 and made 30 minutes long
+        let occ = When::Timed {
+            start: at(12, 2, 9, 30),
+            end: at(12, 2, 9, 45),
+            tz: "Europe/Copenhagen".into(),
+        };
+        let mut f = Form::from_event(&ev, Some(&occ), &cet());
+        assert_eq!(
+            f.start_date,
+            d(12, 2),
+            "the form shows the clicked occurrence"
+        );
+        f.start_time = "10:00".into();
+        f.end_time = "10:30".into();
+        let out = f.to_event(Some(&ev), Some(&occ), &cet()).unwrap();
+        assert_eq!(
+            out.when,
+            When::Timed {
+                start: at(11, 30, 10, 0),
+                end: at(11, 30, 10, 30),
+                tz: "Europe/Copenhagen".into()
+            },
+            "the series still starts on 30 November"
+        );
+        assert_eq!(out.rrule.as_deref(), Some("FREQ=DAILY"));
+    }
+
+    #[test]
+    fn unchanged_custom_rule_is_kept_as_written() {
+        let ev = event(Some("BYDAY=MO,WE;FREQ=WEEKLY"));
+        let f = Form::from_event(&ev, None, &cet());
+        assert_eq!(f.repeat, Repeat::Custom("BYDAY=MO,WE;FREQ=WEEKLY".into()));
+        let out = f.to_event(Some(&ev), None, &cet()).unwrap();
+        assert_eq!(out.rrule.as_deref(), Some("BYDAY=MO,WE;FREQ=WEEKLY"));
+    }
+
+    #[test]
+    fn where_new_events_start() {
+        let now = d(12, 2).and_hms_opt(14, 20, 0).unwrap();
+        assert_eq!(
+            new_event_start(now, d(11, 30), 7),
+            d(12, 2).and_hms_opt(15, 0, 0).unwrap()
+        );
+        assert_eq!(
+            new_event_start(now, d(12, 7), 7),
+            d(12, 7).and_hms_opt(9, 0, 0).unwrap()
+        );
+        assert_eq!(
+            slot_start(d(11, 30), 2, 14.7),
+            d(12, 2).and_hms_opt(14, 30, 0).unwrap()
+        );
+    }
+}

@@ -2,6 +2,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod details;
+mod edit_window;
+mod editor;
 mod week;
 
 use std::cell::RefCell;
@@ -16,7 +18,9 @@ use calendula_core::recur;
 use calendula_core::store::{Store, StoredEvent};
 use calendula_core::sync::{SyncEngine, SyncStatus};
 use calendula_core::{config, APP_NAME, VERSION};
-use chrono::{Datelike, Duration, Local, NaiveDate, Timelike};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, Timelike};
+use edit_window::{OnSave, Target};
+use editor::Form;
 use slint::{Color, ModelRc, SharedString, VecModel};
 
 slint::include_modules!();
@@ -302,6 +306,117 @@ fn main() -> Result<()> {
             }
             if let Some(engine) = engine.as_ref() {
                 engine.request();
+            }
+        }
+    });
+
+    // after a local change: redraw from the store and have the engine push it
+    let changed: Rc<dyn Fn()> = {
+        let (weak, state, engine) = (ui.as_weak(), state.clone(), engine.clone());
+        Rc::new(move || {
+            if let Some(ui) = weak.upgrade() {
+                refresh(&ui, &mut state.borrow_mut());
+            }
+            if let Some(engine) = engine.as_ref() {
+                engine.request();
+            }
+        })
+    };
+    let on_save: OnSave = {
+        let (store, changed) = (store.clone(), changed.clone());
+        Rc::new(move |id, ev| {
+            store.save_local(id, ev)?;
+            changed();
+            Ok(())
+        })
+    };
+    let editors = edit_window::Slot::default();
+    let writable = {
+        let store = store.clone();
+        Rc::new(move || -> Vec<Calendar> {
+            store
+                .calendars()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|c| !c.read_only)
+                .collect()
+        })
+    };
+
+    let create: Rc<dyn Fn(NaiveDateTime)> = {
+        let (weak, editors, on_save, writable) = (
+            ui.as_weak(),
+            editors.clone(),
+            on_save.clone(),
+            writable.clone(),
+        );
+        Rc::new(move |start| {
+            let cals = writable();
+            let Some(cal) = cals.iter().find(|c| c.is_default).or(cals.first()) else {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_status(
+                        "No calendar to add events to yet – it comes with the first sync.".into(),
+                    );
+                }
+                return;
+            };
+            let target = Target {
+                id: None,
+                orig: None,
+                occurrence: None,
+            };
+            if let Err(e) = editors.open(Form::new_at(start, cal.id), target, cals, on_save.clone())
+            {
+                log::error!("cannot open the editor: {e:#}");
+            }
+        })
+    };
+    ui.on_new_event({
+        let (state, create) = (state.clone(), create.clone());
+        move || {
+            let first = state.borrow().week_start;
+            create(editor::new_event_start(
+                Local::now().naive_local(),
+                first,
+                NDAYS as i64,
+            ));
+        }
+    });
+    ui.on_create_at({
+        let (state, create) = (state.clone(), create.clone());
+        move |day, hour| {
+            let first = state.borrow().week_start;
+            create(editor::slot_start(first, day as i64, hour));
+        }
+    });
+
+    ui.on_edit_selected({
+        let (state, editors, on_save, writable) = (
+            state.clone(),
+            editors.clone(),
+            on_save.clone(),
+            writable.clone(),
+        );
+        move || {
+            let Some((id, occ)) = state.borrow().selected.clone() else {
+                return;
+            };
+            let row = match state.borrow().store.event(id) {
+                Ok(Some(row)) => row,
+                Ok(None) => return,
+                Err(e) => {
+                    log::error!("cannot read event {id}: {e:#}");
+                    return;
+                }
+            };
+            let form = Form::from_event(&row.event, Some(&occ), &Local);
+            let target = Target {
+                id: Some(id),
+                occurrence: row.event.is_recurring().then_some(occ),
+                orig: Some(row.event),
+            };
+            if let Err(e) = editors.open(form, target, writable(), on_save.clone()) {
+                log::error!("cannot open the editor: {e:#}");
             }
         }
     });

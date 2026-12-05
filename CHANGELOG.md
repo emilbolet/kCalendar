@@ -12,3 +12,7 @@
 - Event details card on click: time, repeat rule, calendar, location, kMeet join button and link,
   participants and their answers, description, sync state. Delete from it; for a repeating event
   either all of it or "this and later" (ends the series the day before).
+- Event editor: title, calendar, all day, start and end (the end follows the start), repeat presets
+  or a custom rule ending never / on a date / after a number of times, location, notes. Opened from
+  the card's Edit button, by double-click on an empty slot, the New event button or the N key.
+  Editing one occurrence of a series moves the whole series by as much.

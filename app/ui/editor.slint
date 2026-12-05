@@ -1,0 +1,248 @@
+// The event editor window. Rust (app/src/editor.rs) fills the fields, moves the end when the start
+// moves, validates and saves; this file only shows the form.
+
+import {
+    Button, CheckBox, ComboBox, DatePickerPopup, LineEdit, Palette, SpinBox, TextEdit,
+} from "std-widgets.slint";
+
+export struct Day {
+    year: int,
+    month: int,
+    day: int,
+}
+
+component Label inherits Text {
+    color: Palette.foreground;
+    font-size: 13px;
+    vertical-alignment: center;
+    horizontal-alignment: right;
+    min-width: 76px;
+}
+
+// A button showing a date that opens a date picker.
+component DateField {
+    in-out property <Day> day;
+    in property <string> text;
+    callback picked();
+
+    min-width: 150px;
+    horizontal-stretch: 1;
+
+    Button {
+        width: 100%;
+        text: root.text;
+        clicked => { picker.show(); }
+    }
+    picker := DatePickerPopup {
+        // under the field, inside the window
+        y: parent.height + 4px;
+        date: { year: root.day.year, month: root.day.month, day: root.day.day };
+        accepted(d) => {
+            root.day = { year: d.year, month: d.month, day: d.day };
+            self.close();
+            root.picked();
+        }
+        canceled => { self.close(); }
+    }
+}
+
+export component EditorWindow inherits Window {
+    title: root.is-new ? "New event – Calendula" : "Edit event – Calendula";
+    icon: @image-url("calendula.svg");
+    preferred-width: 520px;
+    min-width: 460px;
+    min-height: 560px;
+
+    in property <bool> is-new;
+    in property <[string]> calendars;
+    in property <[color]> calendar-colors;
+    in-out property <int> calendar-index;
+    in-out property <string> title-text;
+    in-out property <bool> all-day;
+    in-out property <Day> start-day;
+    in-out property <string> start-time;
+    in-out property <Day> end-day;
+    in-out property <string> end-time;
+    in property <[string]> repeat-options;
+    in-out property <int> repeat-index;
+    in-out property <string> custom-rule;
+    // 0 forever, 1 until a date, 2 a number of times
+    in-out property <int> ends-index;
+    in-out property <Day> until-day;
+    in-out property <int> count: 10;
+    in-out property <string> location;
+    in-out property <string> notes;
+    // "This is a repeating event: ..." when editing a series
+    in property <string> note;
+    in property <string> error;
+
+    pure callback format-day(Day) -> string;
+    // the start date, time or all-day changed: Rust moves the end and relabels the repeat choices
+    callback start-changed();
+    callback save();
+    callback cancel();
+
+    forward-focus: title-edit;
+
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+
+        GridLayout {
+            spacing: 10px;
+            vertical-stretch: 1;
+
+            Row {
+                Label { text: "Title"; }
+                title-edit := LineEdit {
+                    text <=> root.title-text;
+                    placeholder-text: "New event";
+                    accepted => { root.save(); }
+                }
+            }
+            Row {
+                Label { text: "Calendar"; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 14px;
+                            height: 14px;
+                            border-radius: 3px;
+                            background: root.calendar-colors[root.calendar-index];
+                        }
+                    }
+                    ComboBox {
+                        model: root.calendars;
+                        current-index <=> root.calendar-index;
+                    }
+                }
+            }
+            Row {
+                Rectangle { }
+                CheckBox {
+                    text: "All day";
+                    checked <=> root.all-day;
+                    toggled => { root.start-changed(); }
+                }
+            }
+            Row {
+                Label { text: "Starts"; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    DateField {
+                        day <=> root.start-day;
+                        text: root.format-day(root.start-day);
+                        picked => { root.start-changed(); }
+                    }
+                    if !root.all-day: LineEdit {
+                        width: 100px;
+                        text <=> root.start-time;
+                        input-type: text;
+                        edited => { root.start-changed(); }
+                    }
+                }
+            }
+            Row {
+                Label { text: "Ends"; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    DateField {
+                        day <=> root.end-day;
+                        text: root.format-day(root.end-day);
+                    }
+                    if !root.all-day: LineEdit {
+                        width: 100px;
+                        text <=> root.end-time;
+                    }
+                }
+            }
+            Row {
+                Label { text: "Repeat"; }
+                ComboBox {
+                    model: root.repeat-options;
+                    current-index <=> root.repeat-index;
+                }
+            }
+            if root.repeat-index == 6: Row {
+                Rectangle { }
+                LineEdit {
+                    text <=> root.custom-rule;
+                    placeholder-text: "e.g. FREQ=WEEKLY;INTERVAL=2;BYDAY=TU";
+                }
+            }
+            if root.repeat-index > 0: Row {
+                Label { text: "Repeat ends"; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    ComboBox {
+                        model: ["Never", "On a date", "After a number of times"];
+                        current-index <=> root.ends-index;
+                    }
+                    if root.ends-index == 1: DateField {
+                        day <=> root.until-day;
+                        text: root.format-day(root.until-day);
+                    }
+                    if root.ends-index == 2: SpinBox {
+                        width: 110px;
+                        minimum: 1;
+                        maximum: 999;
+                        value <=> root.count;
+                    }
+                }
+            }
+            if root.note != "": Row {
+                Rectangle { }
+                Text {
+                    text: root.note;
+                    color: Palette.foreground;
+                    opacity: 0.65;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+            Row {
+                Label { text: "Location"; }
+                LineEdit {
+                    text <=> root.location;
+                    placeholder-text: "Add a place";
+                }
+            }
+            Row {
+                Label {
+                    text: "Notes";
+                    vertical-alignment: top;
+                }
+                TextEdit {
+                    text <=> root.notes;
+                    min-height: 110px;
+                    wrap: word-wrap;
+                    vertical-stretch: 1;
+                }
+            }
+        }
+
+        if root.error != "": Text {
+            text: root.error;
+            color: #e01b24;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            vertical-stretch: 0;
+            Button {
+                text: "Cancel";
+                clicked => { root.cancel(); }
+            }
+            Button {
+                text: "Save";
+                primary: true;
+                clicked => { root.save(); }
+            }
+        }
+    }
+}

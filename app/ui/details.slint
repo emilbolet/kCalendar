@@ -45,6 +45,7 @@ export component DetailsCard inherits Rectangle {
     in-out property <bool> confirm-delete;
     callback join(string);
     callback delete(bool);
+    callback edit();
     callback dismiss();
 
     background: Palette.background;
@@ -176,9 +177,15 @@ export component DetailsCard inherits Rectangle {
         if root.details.can-edit && !root.confirm-delete: HorizontalLayout {
             padding-top: 4px;
             alignment: end;
+            spacing: 6px;
             Button {
                 text: "Delete";
                 clicked => { root.confirm-delete = true; }
+            }
+            Button {
+                text: "Edit";
+                primary: true;
+                clicked => { root.edit(); }
             }
         }
 

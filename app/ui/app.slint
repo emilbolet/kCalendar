@@ -4,7 +4,9 @@
 import { Button, ScrollView, Palette } from "std-widgets.slint";
 import { DetailsCard, Details, Person } from "details.slint";
 
-export { Details, Person }
+import { EditorWindow, Day } from "editor.slint";
+
+export { Details, Person, EditorWindow, Day }
 
 export struct DayHeader {
     name: string,
@@ -66,6 +68,11 @@ export component AppWindow inherits Window {
     callback join-meeting(string);
     // false: the whole event (every occurrence); true: this and all later occurrences
     callback delete-occurrence(bool);
+    // open the editor for the occurrence whose card is open
+    callback edit-selected();
+    // a new event: from the toolbar, or by double-click on day `day` at `hour` (a fraction)
+    callback new-event();
+    callback create-at(int, float);
     // Rust asks for a redraw from the store (after a sync); handled on the UI thread
     callback data-changed();
 
@@ -107,6 +114,7 @@ export component AppWindow inherits Window {
             confirm-delete <=> root.confirm-delete;
             join(url) => { card.close(); root.join-meeting(url); }
             delete(later) => { card.close(); root.delete-occurrence(later); }
+            edit => { card.close(); root.edit-selected(); }
             dismiss => { card.close(); }
         }
     }
@@ -117,6 +125,7 @@ export component AppWindow inherits Window {
             if (event.text == Key.LeftArrow) { root.previous(); return accept; }
             if (event.text == Key.RightArrow) { root.next(); return accept; }
             if (event.text == "t") { root.today(); return accept; }
+            if (event.text == "n") { root.new-event(); return accept; }
             reject
         }
 
@@ -137,6 +146,7 @@ export component AppWindow inherits Window {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
+                Button { text: "New event"; clicked => { root.new-event(); } }
                 Button { text: "Sync now"; clicked => { root.sync-now(); } }
             }
 
@@ -215,6 +225,20 @@ export component AppWindow inherits Window {
                         font-size: 11px;
                         color: Palette.foreground;
                         opacity: 0.6;
+                    }
+                }
+                // double-click on an empty slot: a new event at that half hour
+                TouchArea {
+                    x: 0;
+                    y: 0;
+                    width: grid.visible-width;
+                    height: 24 * root.hour-height;
+                    double-clicked => {
+                        if (self.mouse-x > root.gutter) {
+                            root.create-at(
+                                floor((self.mouse-x - root.gutter) / root.col-w),
+                                self.mouse-y / root.hour-height);
+                        }
                     }
                 }
                 for e in root.events: box := Rectangle {
