@@ -99,6 +99,8 @@ export component EditorWindow inherits Window {
     in-out property <int> count: 10;
     in-out property <string> location;
     in-out property <string> notes;
+    in property <[string]> reminder-options;
+    in-out property <int> reminder-index;
     // "This is a repeating event: ..." when editing a series
     in property <string> note;
     in property <string> error;
@@ -262,6 +264,24 @@ export component EditorWindow inherits Window {
                 LineEdit {
                     text <=> root.location;
                     placeholder-text: "Add a place";
+                }
+            }
+            Row {
+                Label { text: "Reminder"; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    ComboBox {
+                        model: root.reminder-options;
+                        current-index <=> root.reminder-index;
+                    }
+                    Text {
+                        text: "on this computer";
+                        color: Palette.foreground;
+                        opacity: 0.65;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
                 }
             }
             Row {

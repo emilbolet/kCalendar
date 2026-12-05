@@ -73,6 +73,8 @@ export component AppWindow inherits Window {
     callback new-event();
     callback create-at(int, float);
     callback create-on-cell(int);
+    // a reminder's "Open": show that day (year, month, day)
+    callback reveal-day(int, int, int);
     // Rust asks for a redraw from the store (after a sync); handled on the UI thread
     callback data-changed();
 

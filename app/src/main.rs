@@ -7,6 +7,7 @@ mod edit_window;
 mod editor;
 mod minical;
 mod month;
+mod notify;
 mod view;
 mod week;
 
@@ -19,6 +20,7 @@ use calendula_core::api::InfomaniakApi;
 use calendula_core::model::Calendar;
 use calendula_core::model::When;
 use calendula_core::recur;
+use calendula_core::reminders;
 use calendula_core::secrets::Secrets;
 use calendula_core::store::{Store, StoredEvent};
 use calendula_core::sync::{SyncEngine, SyncStatus};
@@ -617,6 +619,60 @@ fn main() -> Result<()> {
         }
     });
 
+    // a reminder's "Open": that day, in the window brought back
+    ui.on_reveal_day({
+        let (weak, state) = (ui.as_weak(), state.clone());
+        move |y, m, d| {
+            let Some(day) = NaiveDate::from_ymd_opt(y, m as u32, d as u32) else {
+                return;
+            };
+            let Some(ui) = weak.upgrade() else { return };
+            let mut s = state.borrow_mut();
+            s.nav.anchor = day;
+            s.mini_month = day;
+            refresh(&ui, &mut s);
+            let _ = ui.show();
+        }
+    });
+
+    // reminders: a first look soon after the start, then every half minute
+    let _ = store.prune_fired(Local::now().timestamp() - 14 * 24 * 3600);
+    let check: Rc<dyn Fn()> = {
+        let (weak, store) = (ui.as_weak(), store.clone());
+        Rc::new(move || check_reminders(&store, &weak))
+    };
+    slint::Timer::single_shot(std::time::Duration::from_secs(3), {
+        let check = check.clone();
+        move || check()
+    });
+    let reminder_timer = slint::Timer::default();
+    reminder_timer.start(
+        slint::TimerMode::Repeated,
+        std::time::Duration::from_secs(30),
+        move || check(),
+    );
+
     ui.run()?;
     Ok(())
+}
+
+/// Shows the reminders that are due and not shown yet.
+fn check_reminders(store: &Store, ui: &slint::Weak<AppWindow>) {
+    let events = match store.events() {
+        Ok(e) => e,
+        Err(e) => {
+            log::error!("reminders: cannot read events: {e:#}");
+            return;
+        }
+    };
+    let now = chrono::Utc::now();
+    // a database error counts as "shown": better a missed reminder than one every half minute
+    let due = reminders::due(&events, now, &Local, |k| store.was_fired(k).unwrap_or(true));
+    for d in due {
+        if let Err(e) = store.set_fired(&d.key, now.timestamp()) {
+            log::error!("reminders: {e:#}");
+            continue;
+        }
+        notify::show(d, ui.clone());
+    }
 }

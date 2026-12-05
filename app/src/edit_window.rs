@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use anyhow::Result;
 use calendula_core::model::{Calendar, Event, When};
+use calendula_core::reminders;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -135,6 +136,20 @@ fn read_form(win: &EditorWindow, cals: &[Calendar]) -> Form {
         },
         location: win.get_location().into(),
         notes: win.get_notes().into(),
+        reminder: reminder_value(win.get_reminder_index(), &win.get_reminder_options()),
+    }
+}
+
+/// The reminder chosen: one of `CHOICES`, or the extra value appended after them.
+fn reminder_value(index: i32, options: &ModelRc<SharedString>) -> Option<i32> {
+    use slint::Model;
+    let i = index.max(0) as usize;
+    match reminders::CHOICES.get(i) {
+        Some((v, _)) => *v,
+        // "45 minutes before": read the number back
+        None => options
+            .row_data(i)
+            .and_then(|l| l.split_whitespace().next().and_then(|n| n.parse().ok())),
     }
 }
 
@@ -173,6 +188,17 @@ fn write_form(win: &EditorWindow, f: &Form, cals: &[Calendar]) {
     win.set_count(count);
     win.set_location(f.location.clone().into());
     win.set_notes(f.notes.clone().into());
+    // the choices, plus the event's own value when it is not one of them
+    let mut values: Vec<Option<i32>> = reminders::CHOICES.iter().map(|(v, _)| *v).collect();
+    if !values.contains(&f.reminder) {
+        values.push(f.reminder);
+    }
+    // all-day events have no reminder by default
+    win.set_reminder_options(strings(values.iter().map(|v| match v {
+        None if f.all_day => "Default (none)".to_string(),
+        v => reminders::label(*v),
+    })));
+    win.set_reminder_index(values.iter().position(|v| *v == f.reminder).unwrap_or(0) as i32);
 }
 
 impl Slot {

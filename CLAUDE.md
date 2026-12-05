@@ -27,8 +27,10 @@ core/               calendula-core: no UI, testable headless
                     file; a non-default API base never touches the keyring (file in the data folder)
   src/api.rs        InfomaniakApi (ureq, blocking), check_account() for the account window. ApiError: Network (offline/5xx/429), Auth (401/403), NotFound, Api
   src/model.rs      Calendar, Event, When (Timed/AllDay), from_api / to_api
+  src/reminders.rs  due(): which reminders to show now (default 10 min for timed, none for all-day), unit-tested
   src/recur.rs      occurrences() of a series in a date window (rrule crate), end_before() for "this and later"
-  src/store.rs      SQLite (rusqlite, bundled): events as JSON + server_raw + dirty/deleted/error flags, revision
+  src/store.rs      SQLite (rusqlite, bundled): events as JSON + server_raw + dirty/deleted/error flags, revision;
+                    `fired` (reminders shown); a save that changes only local-only fields is not marked dirty
   src/sync.rs       SyncEngine thread: push dirty rows, pull a window in 28-day chunks, server deletions, merge()
   tests/mock_sync.rs  end-to-end sync against the mock server
 app/                calendula: the Slint UI
@@ -45,6 +47,7 @@ app/                calendula: the Slint UI
   src/editor.rs     editor Form: from/to Event, validation, repeat presets, series shift; unit-tested
   src/edit_window.rs  opens EditorWindow and moves values between it and Form
   src/account.rs    the account window: checks a token off the UI thread, saves or forgets it
+  src/notify.rs     reminder notifications (notify-rust); Linux: Join kMeet / click opens the day
   src/main.rs       wiring: Store + SyncEngine (started / switched / stopped by the token) + AppWindow callbacks
 tools/mock_server.py  fake Infomaniak API (Python + dateutil), copied from the Python repo
 docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
@@ -101,6 +104,7 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 2. Drag to move/resize, "discard my change" on a refused push, Delete in the editor.
 3. Calendar visibility toggles (sidebar), remember the last view, scroll the grid to now.
 4. Preferences.
-5. Reminders (notifications), tray, autostart, single instance.
+5. Tray + keep running when the window is closed (reminders stop with the window now), autostart,
+   single instance. Reminder in the details card; Windows/macOS notifications have no buttons yet.
 6. kMeet meetings (POST /1/kmeet/rooms), attendees and invitations, contacts autocomplete.
 7. Packaging: .deb (cargo-deb), Windows installer, macOS .app (signing/notarisation).

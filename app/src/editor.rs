@@ -71,6 +71,8 @@ pub struct Form {
     pub ends: Ends,
     pub location: String,
     pub notes: String,
+    /// Local only (see `calendula_core::reminders`): `None` is the default.
+    pub reminder: Option<i32>,
 }
 
 pub fn fmt_time(t: NaiveTime) -> String {
@@ -204,6 +206,7 @@ impl Form {
             ends: Ends::Never,
             location: String::new(),
             notes: String::new(),
+            reminder: None,
         }
     }
 
@@ -243,6 +246,7 @@ impl Form {
             ends,
             location: ev.location.clone(),
             notes: ev.description.clone(),
+            reminder: ev.reminder_minutes,
         }
     }
 
@@ -350,6 +354,7 @@ impl Form {
         ev.calendar_id = self.calendar_id;
         ev.location = self.location.trim().to_string();
         ev.description = self.notes.clone();
+        ev.reminder_minutes = self.reminder;
         // an unchanged rule stays as written (its parameter order, a lower-case FREQ ...)
         let unchanged = orig.and_then(|o| o.rrule.as_deref()).filter(|old| {
             !base.is_empty()

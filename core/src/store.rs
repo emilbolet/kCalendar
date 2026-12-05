@@ -31,6 +31,11 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- reminders already shown (see reminders::Due::key), with the time in Unix seconds
+CREATE TABLE IF NOT EXISTS fired (
+    key TEXT PRIMARY KEY,
+    at  INTEGER NOT NULL
+);
 ";
 
 #[derive(Debug, Clone)]
@@ -181,7 +186,17 @@ impl Store {
     }
 
     /// A change made in the UI: insert (`local_id` None) or update, and mark it for the next push.
+    /// A change made in the UI. It is marked for the push, unless only local-only fields changed
+    /// (the reminder): those never go to the server.
     pub fn save_local(&self, local_id: Option<i64>, ev: &Event) -> Result<i64> {
+        if let Some(old) = local_id.map(|id| self.event(id)).transpose()?.flatten() {
+            let mut same = old.event.clone();
+            same.reminder_minutes = ev.reminder_minutes;
+            if same == *ev && !old.deleted {
+                self.set_local_only(old.local_id, ev)?;
+                return Ok(old.local_id);
+            }
+        }
         let data = serde_json::to_string(ev)?;
         let id = self.with(|c| {
             match local_id {
@@ -294,6 +309,50 @@ impl Store {
         Ok(())
     }
 
+    /// Writes the event without touching the sync flags.
+    fn set_local_only(&self, local_id: i64, ev: &Event) -> Result<()> {
+        let data = serde_json::to_string(ev)?;
+        self.with(|c| {
+            c.execute(
+                "UPDATE events SET data = ?2 WHERE local_id = ?1",
+                params![local_id, data],
+            )?;
+            Ok(())
+        })?;
+        self.bump();
+        Ok(())
+    }
+
+    // -- reminders already shown ---------------------------------------------------------------
+
+    pub fn was_fired(&self, key: &str) -> Result<bool> {
+        self.with(|c| {
+            Ok(
+                c.query_row("SELECT 1 FROM fired WHERE key = ?1", [key], |_| Ok(()))
+                    .optional()?
+                    .is_some(),
+            )
+        })
+    }
+
+    pub fn set_fired(&self, key: &str, at: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT OR REPLACE INTO fired (key, at) VALUES (?1, ?2)",
+                params![key, at],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Forgets reminders shown before `before` (Unix seconds).
+    pub fn prune_fired(&self, before: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute("DELETE FROM fired WHERE at < ?1", [before])?;
+            Ok(())
+        })
+    }
+
     // -- meta ----------------------------------------------------------------------------------
 
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
@@ -391,5 +450,37 @@ mod tests {
         s.apply_server(&fresh, &serde_json::json!({"id": 9, "v": 3}))
             .unwrap();
         assert_eq!(s.by_server_id(9).unwrap().unwrap().event.title, "Mine");
+    }
+
+    #[test]
+    fn reminder_only_change_is_not_pushed() {
+        let store = Store::open_in_memory().unwrap();
+        let mut ev = event("Stand-up");
+        ev.server_id = Some(7);
+        store
+            .apply_server(&ev, &serde_json::json!({"id": 7}))
+            .unwrap();
+        let id = store.by_server_id(7).unwrap().unwrap().local_id;
+        let mut changed = ev.clone();
+        changed.reminder_minutes = Some(30);
+        store.save_local(Some(id), &changed).unwrap();
+        let row = store.event(id).unwrap().unwrap();
+        assert_eq!(row.event.reminder_minutes, Some(30));
+        assert!(!row.dirty);
+        changed.title = "Daily".into();
+        store.save_local(Some(id), &changed).unwrap();
+        assert!(store.event(id).unwrap().unwrap().dirty);
+    }
+
+    #[test]
+    fn fired_reminders() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(!store.was_fired("a").unwrap());
+        store.set_fired("a", 100).unwrap();
+        store.set_fired("b", 300).unwrap();
+        assert!(store.was_fired("a").unwrap());
+        store.prune_fired(200).unwrap();
+        assert!(!store.was_fired("a").unwrap());
+        assert!(store.was_fired("b").unwrap());
     }
 }

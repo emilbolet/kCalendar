@@ -16,6 +16,10 @@
   or a custom rule ending never / on a date / after a number of times, location, notes. Opened from
   the card's Edit button, by double-click on an empty slot, the New event button or the N key.
   Editing one occurrence of a series moves the whole series by as much.
+- Reminders: a desktop notification before an event (default 10 minutes before timed events, none
+  for all-day ones; per event in the editor: none, at the start, 5 minutes to 1 day before). Kept on
+  this computer only, never synced; each shows once, also after a restart. On Linux it has a
+  "Join kMeet" button and a click opens the event's day. Reminders run while Calendula is open.
 - A read-only calendar that Infomaniak cannot list (the suggested public-holiday calendar answers
   HTTP 500) no longer stops the sync of the others; the status line names it.
 - "Connect Infomaniak" window: how to make a token, paste it, checked against the API before it is
