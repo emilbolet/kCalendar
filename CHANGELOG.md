@@ -24,6 +24,7 @@
 - Participants: add people by name or e-mail with suggestions from the Infomaniak address book;
   their answers are shown. "Send invitations / updates by e-mail" (on for new events and when
   someone is added); you are added as organizer like the web app does.
+- Deleting an event with participants asks whether to tell them by e-mail (ticked by default).
 - The editor scrolls when it is long; the buttons stay in view.
 - Runs on with its window closed, so reminders keep coming: a tray icon (Linux: KDE, Cinnamon, XFCE,
   GNOME with the AppIndicator extension) with Open, New event, Sync now, Start at login and Quit.

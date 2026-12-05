@@ -28,7 +28,7 @@ use kcalendar_core::model::When;
 use kcalendar_core::recur;
 use kcalendar_core::reminders;
 use kcalendar_core::secrets::Secrets;
-use kcalendar_core::store::{Store, StoredEvent};
+use kcalendar_core::store::{PushRequest, Store, StoredEvent};
 use kcalendar_core::sync::{SyncEngine, SyncStatus};
 use kcalendar_core::{config, APP_NAME, VERSION};
 use slint::{Color, ModelRc, SharedString, VecModel};
@@ -227,12 +227,14 @@ fn card(row: &StoredEvent, occ: &When, cals: &[Calendar]) -> Details {
         can_edit: d.can_edit,
         recurring: d.recurring,
         can_end_series_here: d.can_end_series_here,
+        notify_label: d.notify_label.into(),
     }
 }
 
 /// Delete from the details card: the whole event, or (`this_and_later`) the series from `occ` on,
-/// by ending its rule the day before. Local only; the sync engine pushes it.
-fn delete(store: &Store, id: i64, occ: &When, this_and_later: bool) -> Result<()> {
+/// by ending its rule the day before; `notify` tells the participants. Local only; the sync engine
+/// pushes it.
+fn delete(store: &Store, id: i64, occ: &When, this_and_later: bool, notify: bool) -> Result<()> {
     let Some(row) = store.event(id)? else {
         return Ok(());
     };
@@ -243,9 +245,13 @@ fn delete(store: &Store, id: i64, occ: &When, this_and_later: bool) -> Result<()
         Some(rule) => {
             let mut ev = row.event;
             ev.rrule = Some(rule);
-            store.save_local(Some(id), &ev)?;
+            let req = PushRequest {
+                notify,
+                kmeet: None,
+            };
+            store.save_local_with(Some(id), &ev, &req)?;
         }
-        None => store.delete_local(id)?,
+        None => store.delete_local_with(id, notify)?,
     }
     Ok(())
 }
@@ -475,12 +481,12 @@ fn main() -> Result<()> {
 
     ui.on_delete_occurrence({
         let (weak, state, engine) = (ui.as_weak(), state.clone(), engine.clone());
-        move |this_and_later| {
+        move |this_and_later, notify| {
             let mut s = state.borrow_mut();
             let Some((id, occ)) = s.selected.take() else {
                 return;
             };
-            if let Err(e) = delete(&s.store, id, &occ, this_and_later) {
+            if let Err(e) = delete(&s.store, id, &occ, this_and_later, notify) {
                 log::error!("cannot delete event {id}: {e:#}");
                 return;
             }

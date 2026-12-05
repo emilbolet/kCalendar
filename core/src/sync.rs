@@ -183,14 +183,14 @@ fn push(store: &Store, api: &InfomaniakApi) -> Result<Vec<String>> {
 /// One dirty row. A note comes back when it was pushed with less than asked (no kMeet room).
 fn push_one(store: &Store, api: &InfomaniakApi, row: &StoredEvent) -> Result<Option<String>> {
     let ev = &row.event;
+    let req = store.push_request(row.local_id)?;
     if row.deleted {
         if let Some(id) = ev.server_id {
-            api.delete_event(id, ev.calendar_id, !ev.attendees.is_empty())?;
+            api.delete_event(id, ev.calendar_id, req.notify && !ev.attendees.is_empty())?;
         }
         store.forget(row.local_id)?;
         return Ok(None);
     }
-    let req = store.push_request(row.local_id)?;
     let notify = |body: &mut Value, ev: &Event| {
         body["notifyAttendees"] = Value::Bool(req.notify && !ev.attendees.is_empty());
     };

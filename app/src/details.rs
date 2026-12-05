@@ -32,6 +32,21 @@ pub struct Details {
     pub recurring: bool,
     /// "This and all later ones" makes sense: the occurrence is not the first of the series.
     pub can_end_series_here: bool,
+    /// On delete: "Tell the 2 participants by e-mail", empty when there is nobody to tell.
+    pub notify_label: String,
+}
+
+/// The delete question's checkbox: everyone but the organizer (that is you, or the one who would send).
+pub fn notify_label(attendees: &[kcalendar_core::model::Attendee]) -> String {
+    match attendees
+        .iter()
+        .filter(|a| !a.organizer && !a.address.is_empty())
+        .count()
+    {
+        0 => String::new(),
+        1 => "Tell the participant by e-mail".into(),
+        n => format!("Tell the {n} participants by e-mail"),
+    }
 }
 
 /// Lines of description shown before "…".
@@ -106,6 +121,7 @@ where
         can_edit: cal.is_some_and(|c| !c.read_only),
         recurring: ev.is_recurring(),
         can_end_series_here: ev.is_recurring() && starts_later(occurrence, &ev.when),
+        notify_label: notify_label(&ev.attendees),
     }
 }
 
@@ -433,5 +449,26 @@ mod tests {
             .join("\n");
         assert_eq!(short_description(&text), "1\n2\n3\n4\n5\n6\n7\n8 …");
         assert_eq!(short_description("  short \n"), "short");
+    }
+
+    #[test]
+    fn delete_asks_about_guests_only() {
+        use kcalendar_core::model::Attendee;
+        let a = |addr: &str, organizer: bool| Attendee {
+            address: addr.into(),
+            name: None,
+            state: "NEEDS-ACTION".into(),
+            organizer,
+        };
+        assert_eq!(notify_label(&[]), "");
+        assert_eq!(notify_label(&[a("me@x.ch", true)]), "", "only me");
+        assert_eq!(
+            notify_label(&[a("me@x.ch", true), a("anna@x.ch", false)]),
+            "Tell the participant by e-mail"
+        );
+        assert_eq!(
+            notify_label(&[a("anna@x.ch", false), a("bo@x.ch", false), a("", false)]),
+            "Tell the 2 participants by e-mail"
+        );
     }
 }

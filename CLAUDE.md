@@ -119,6 +119,5 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 4. Preferences.
 5. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
    the details card; Windows/macOS notifications have no buttons yet.
-6. Participants: ask "tell participants?" on delete (now: always when there are some); kMeet options
-   for an existing event's room (the API has no update for rooms?).
+6. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
 7. Packaging: .deb (cargo-deb), Windows installer, macOS .app (signing/notarisation).

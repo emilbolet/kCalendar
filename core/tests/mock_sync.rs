@@ -301,3 +301,41 @@ fn kmeet_refused_falls_back_to_a_plain_link() {
     assert_eq!(raw["meet_room_url"], url.as_str());
     assert_eq!(raw["notifyAttendees"], false);
 }
+
+/// Deleting a meeting: the participants hear about it only when the user said so.
+#[test]
+fn delete_tells_participants_only_when_asked() {
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let store = Store::open_in_memory().unwrap();
+    run_once(&store, &api).unwrap();
+    let me = store.profile().unwrap();
+    let mut ids = vec![];
+    for title in ["Told", "Not told"] {
+        let mut ev = meeting(title);
+        ev.attendees = build_attendees(&["anna@example.com".into()], &[], &[], me.as_ref());
+        ids.push(store.save_local(None, &ev).unwrap());
+    }
+    run_once(&store, &api).unwrap();
+    let sids: Vec<i64> = ids
+        .iter()
+        .map(|id| store.event(*id).unwrap().unwrap().event.server_id.unwrap())
+        .collect();
+    store.delete_local_with(ids[0], true).unwrap();
+    store.delete_local_with(ids[1], false).unwrap();
+    run_once(&store, &api).unwrap();
+    let deleted = |sid: i64| {
+        let r: serde_json::Value = ureq::get(&format!("{}/_mock/deleted/{sid}", mock.url))
+            .set("Authorization", "Bearer test-token")
+            .call()
+            .unwrap()
+            .into_json()
+            .unwrap();
+        r["data"]["notifyAttendees"].clone()
+    };
+    assert_eq!(deleted(sids[0]), true);
+    assert_eq!(deleted(sids[1]), false);
+}

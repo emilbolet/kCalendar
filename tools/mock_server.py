@@ -49,6 +49,7 @@ class FakeInfomaniak:
              "country": "CH"},
         ]
         self.events = {}
+        self.deleted = {}
         self.next_id = 5000
         self.contacts = [{"id": 7, "name": "Anna Jensen", "emails": ["anna@example.com"]},
                          {"id": 8, "name": "Bo Larsen", "emails": ["bo@example.com"]}]
@@ -156,6 +157,9 @@ def make_handler(fake):
                     ev.setdefault("timezone_end", ev.get("timezone_start"))
                     fake.events[fake.next_id] = ev
                     return ok({"id": fake.next_id})
+                m = re.fullmatch(r"/_mock/deleted/(\d+)", p)
+                if m:
+                    return ok(fake.deleted.get(int(m.group(1))))
                 m = re.fullmatch(r"/1/calendar/pim/event/(\d+)", p)
                 if m:
                     eid = int(m.group(1))
@@ -170,6 +174,7 @@ def make_handler(fake):
                         return ok({"id": eid})
                     if method == "DELETE":
                         del fake.events[eid]
+                        fake.deleted[eid] = body   # for tests: GET /_mock/deleted/<id>
                         return ok(True)
                 if p == "/1/kmeet/rooms" and method == "POST":
                     if auth == f"Bearer {NO_KMEET_TOKEN}":

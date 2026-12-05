@@ -240,9 +240,28 @@ impl Store {
         Ok(id)
     }
 
+    /// `delete_local`, telling the participants by e-mail or not (the answer to the question).
+    pub fn delete_local_with(&self, local_id: i64, notify: bool) -> Result<()> {
+        self.delete_local(local_id)?;
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO push_request (local_id, notify, kmeet)
+                 SELECT local_id, ?2, NULL FROM events WHERE local_id = ?1
+                 ON CONFLICT(local_id) DO UPDATE SET notify = excluded.notify, kmeet = NULL",
+                params![local_id, notify],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Deleted in the UI. Never synced: just drop it. Otherwise keep a tombstone for the push.
     pub fn delete_local(&self, local_id: i64) -> Result<()> {
         self.with(|c| {
+            c.execute(
+                "DELETE FROM push_request WHERE local_id = ?1
+                 AND local_id IN (SELECT local_id FROM events WHERE server_id IS NULL)",
+                [local_id],
+            )?;
             c.execute(
                 "DELETE FROM events WHERE local_id = ?1 AND server_id IS NULL",
                 [local_id],

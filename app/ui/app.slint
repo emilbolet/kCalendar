@@ -65,7 +65,7 @@ export component AppWindow inherits Window {
     in property <Details> details;
     callback join-meeting(string);
     // false: the whole event (every occurrence); true: this and all later occurrences
-    callback delete-occurrence(bool);
+    callback delete-occurrence(bool, bool);
     // open the editor for the occurrence whose card is open
     callback edit-selected();
     // a new event: from the toolbar; by double-click on day `day` at `hour` (a fraction);
@@ -116,7 +116,7 @@ export component AppWindow inherits Window {
             line: root.strong-line;
             confirm-delete <=> root.confirm-delete;
             join(url) => { card.close(); root.join-meeting(url); }
-            delete(later) => { card.close(); root.delete-occurrence(later); }
+            delete(later, notify) => { card.close(); root.delete-occurrence(later, notify); }
             edit => { card.close(); root.edit-selected(); }
             dismiss => { card.close(); }
         }

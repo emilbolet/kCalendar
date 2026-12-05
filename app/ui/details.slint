@@ -1,7 +1,7 @@
 // The event details card, shown in a popup beside a clicked event. Rust (app/src/details.rs) decides
 // every text and flag; this file only lays them out.
 
-import { Button, Palette } from "std-widgets.slint";
+import { Button, CheckBox, Palette } from "std-widgets.slint";
 
 export struct Person {
     symbol: string,
@@ -24,6 +24,7 @@ export struct Details {
     can-edit: bool,
     recurring: bool,
     can-end-series-here: bool,
+    notify-label: string,
 }
 
 component Dim inherits Text {
@@ -43,8 +44,11 @@ export component DetailsCard inherits Rectangle {
     in property <Details> details;
     in property <color> line;
     in-out property <bool> confirm-delete;
+    // the delete question's "Tell the participants", on each time it is asked (as in the Python app)
+    property <bool> tell: true;
     callback join(string);
-    callback delete(bool);
+    // (this and later, tell the participants)
+    callback delete(bool, bool);
     callback edit();
     callback dismiss();
 
@@ -180,7 +184,7 @@ export component DetailsCard inherits Rectangle {
             spacing: 6px;
             Button {
                 text: "Delete";
-                clicked => { root.confirm-delete = true; }
+                clicked => { root.tell = true; root.confirm-delete = true; }
             }
             Button {
                 text: "Edit";
@@ -198,6 +202,10 @@ export component DetailsCard inherits Rectangle {
                     : "Delete “" + root.details.title + "”?";
                 font-weight: 700;
             }
+            if root.details.notify-label != "": CheckBox {
+                text: root.details.notify-label;
+                checked <=> root.tell;
+            }
             HorizontalLayout {
                 spacing: 6px;
                 alignment: end;
@@ -207,12 +215,12 @@ export component DetailsCard inherits Rectangle {
                 }
                 if root.details.can-end-series-here: Button {
                     text: "This and later";
-                    clicked => { root.delete(true); }
+                    clicked => { root.delete(true, root.details.notify-label != "" && root.tell); }
                 }
                 Button {
                     text: root.details.recurring ? "Delete all" : "Delete";
                     primary: true;
-                    clicked => { root.delete(false); }
+                    clicked => { root.delete(false, root.details.notify-label != "" && root.tell); }
                 }
             }
         }
