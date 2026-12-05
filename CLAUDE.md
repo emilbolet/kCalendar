@@ -15,6 +15,7 @@ make run-mock   # the app against tools/mock_server.py with throw-away data (saf
 make run        # against the REAL account: needs KCALENDAR_TOKEN
 make lint       # rustfmt --check + clippy -D warnings (CI runs both)
 make release    # optimised build
+make deb        # .deb in target/debian/ (cargo-deb, metadata in app/Cargo.toml)
 make dev-deps   # apt packages for building Slint on Linux (asks for sudo)
 ```
 
@@ -56,6 +57,7 @@ app/                kcalendar: the Slint UI
   src/autostart.rs  start at login with --background (.desktop / LaunchAgent / Run key via reg.exe)
   src/notify.rs     reminder notifications (notify-rust); Linux: Join kMeet / click opens the day
   src/main.rs       wiring: Store + SyncEngine (started / switched / stopped by the token) + AppWindow callbacks
+packaging/linux/  kcalendar.desktop (named like the window class, so docks match it)
 tools/mock_server.py  fake Infomaniak API (Python + dateutil), copied from the Python repo
 docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 ```
@@ -120,4 +122,4 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 5. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
    the details card; Windows/macOS notifications have no buttons yet.
 6. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
-7. Packaging: .deb (cargo-deb), Windows installer, macOS .app (signing/notarisation).
+7. Packaging: Windows installer, macOS .app (signing/notarisation). The .deb is done (`make deb`).

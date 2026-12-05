@@ -1,10 +1,10 @@
 MOCKDIR := target/mock-home
 PORT ?= 8765
 
-.PHONY: help test run run-mock lint fmt release mock dev-deps clean
+.PHONY: help test run run-mock lint fmt release deb mock dev-deps clean
 
 help:
-	@echo "make test | run | run-mock | mock | lint | fmt | release | dev-deps | clean"
+	@echo "make test | run | run-mock | mock | lint | fmt | release | deb | dev-deps | clean"
 
 test:
 	cargo test --workspace
@@ -34,6 +34,10 @@ fmt:
 
 release:
 	cargo build --release -p kcalendar
+
+# Debian/Ubuntu/Mint package in target/debian/ (needs: cargo install cargo-deb).
+deb: release
+	cargo deb -p kcalendar --no-build
 
 # Linux build dependencies for Slint (winit + femtovg) and the mock server.
 dev-deps:

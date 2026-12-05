@@ -23,6 +23,16 @@ make test       # tests, no network
 make run-mock   # try it with demo data from a fake server
 ```
 
+## Install on Debian, Ubuntu or Mint
+
+```sh
+cargo install cargo-deb   # once
+make deb                  # the first optimised build takes a while
+sudo apt install ./target/debian/kcalendar_*.deb
+```
+
+kCalendar is then in the menu (Office). Its tray icon has "Start at login".
+
 ## Use with your account
 
 Create an Infomaniak API token with the scopes

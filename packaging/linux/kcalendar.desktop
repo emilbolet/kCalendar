@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=kCalendar
+GenericName=Calendar
+Comment=Unofficial calendar for Infomaniak kSuite, with offline sync and kMeet meetings
+Exec=kcalendar
+Icon=kcalendar
+Terminal=false
+Categories=Office;Calendar;
+Keywords=calendar;agenda;infomaniak;ksuite;kmeet;meeting;
+StartupNotify=true
+StartupWMClass=kcalendar
