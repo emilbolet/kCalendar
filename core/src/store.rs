@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
-use crate::model::{Calendar, Event};
+use crate::model::{Calendar, Contact, Event, KmeetOptions};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS calendars (
@@ -32,11 +32,31 @@ CREATE TABLE IF NOT EXISTS meta (
     value TEXT NOT NULL
 );
 -- reminders already shown (see reminders::Due::key), with the time in Unix seconds
+-- the address book, for participant suggestions (model::Contact as JSON)
+CREATE TABLE IF NOT EXISTS contacts (
+    id   INTEGER PRIMARY KEY,
+    data TEXT NOT NULL
+);
+-- what the next push of an event should also do (PushRequest), until it is pushed
+CREATE TABLE IF NOT EXISTS push_request (
+    local_id INTEGER PRIMARY KEY,
+    notify   INTEGER NOT NULL DEFAULT 0,
+    kmeet    TEXT
+);
 CREATE TABLE IF NOT EXISTS fired (
     key TEXT PRIMARY KEY,
     at  INTEGER NOT NULL
 );
 ";
+
+/// Asked for with a local change, done by its push.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PushRequest {
+    /// Send invitations / updates to the participants by e-mail.
+    pub notify: bool,
+    /// Create a kMeet room for the new event (`POST /1/kmeet/rooms`) with these options.
+    pub kmeet: Option<KmeetOptions>,
+}
 
 #[derive(Debug, Clone)]
 pub struct StoredEvent {
@@ -237,9 +257,81 @@ impl Store {
         Ok(())
     }
 
+    /// `save_local`, and what its push should also do. Requests add up until the push: an earlier
+    /// "notify" or kMeet room is not dropped by a later edit.
+    pub fn save_local_with(
+        &self,
+        local_id: Option<i64>,
+        ev: &Event,
+        req: &PushRequest,
+    ) -> Result<i64> {
+        let id = self.save_local(local_id, ev)?;
+        if *req != PushRequest::default() {
+            let old = self.push_request(id)?;
+            let kmeet = req
+                .kmeet
+                .or(old.kmeet)
+                .map(|k| serde_json::to_string(&k))
+                .transpose()?;
+            self.with(|c| {
+                c.execute(
+                    "INSERT INTO push_request (local_id, notify, kmeet) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(local_id) DO UPDATE SET notify = excluded.notify, kmeet = excluded.kmeet",
+                    params![id, req.notify || old.notify, kmeet],
+                )?;
+                Ok(())
+            })?;
+        }
+        Ok(id)
+    }
+
+    /// A kMeet room (and its server event) was made for `local_id`: keep the server id and the link,
+    /// and do not make another room. The row stays dirty: the rest still has to be pushed.
+    pub fn room_created(&self, local_id: i64, ev: &Event) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE events SET server_id = ?2, data = ?3 WHERE local_id = ?1",
+                params![local_id, ev.server_id, serde_json::to_string(ev)?],
+            )?;
+            c.execute(
+                "UPDATE push_request SET kmeet = NULL WHERE local_id = ?1",
+                [local_id],
+            )?;
+            Ok(())
+        })?;
+        self.bump();
+        Ok(())
+    }
+
+    /// The account's address and name, kept by the sync.
+    pub fn profile(&self) -> Result<Option<crate::model::Profile>> {
+        Ok(self
+            .meta("profile")?
+            .and_then(|p| serde_json::from_str(&p).ok()))
+    }
+
+    pub fn push_request(&self, local_id: i64) -> Result<PushRequest> {
+        let row: Option<(bool, Option<String>)> = self.with(|c| {
+            Ok(c.query_row(
+                "SELECT notify, kmeet FROM push_request WHERE local_id = ?1",
+                [local_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+        })?;
+        Ok(match row {
+            Some((notify, kmeet)) => PushRequest {
+                notify,
+                kmeet: kmeet.as_deref().and_then(|k| serde_json::from_str(k).ok()),
+            },
+            None => PushRequest::default(),
+        })
+    }
+
     /// The push of `local_id` succeeded: the server copy is now `raw`.
     pub fn mark_pushed(&self, local_id: i64, ev: &Event, raw: &Value) -> Result<()> {
         self.with(|c| {
+            c.execute("DELETE FROM push_request WHERE local_id = ?1", [local_id])?;
             c.execute(
                 "UPDATE events SET server_id = ?2, data = ?3, server_raw = ?4, dirty = 0, error = NULL
                  WHERE local_id = ?1",
@@ -267,6 +359,7 @@ impl Store {
     pub fn forget(&self, local_id: i64) -> Result<()> {
         self.with(|c| {
             c.execute("DELETE FROM events WHERE local_id = ?1", [local_id])?;
+            c.execute("DELETE FROM push_request WHERE local_id = ?1", [local_id])?;
             Ok(())
         })?;
         self.bump();
@@ -321,6 +414,40 @@ impl Store {
         })?;
         self.bump();
         Ok(())
+    }
+
+    // -- contacts --------------------------------------------------------------------------------
+
+    pub fn replace_contacts(&self, contacts: &[Contact]) -> Result<()> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            tx.execute("DELETE FROM contacts", [])?;
+            for ct in contacts {
+                tx.execute(
+                    "INSERT OR REPLACE INTO contacts (id, data) VALUES (?1, ?2)",
+                    params![ct.id, serde_json::to_string(ct)?],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// By name (case ignored), then e-mail.
+    pub fn contacts(&self) -> Result<Vec<Contact>> {
+        let rows: Vec<String> = self.with(|c| {
+            let mut st = c.prepare("SELECT data FROM contacts")?;
+            let rows = st
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            Ok(rows)
+        })?;
+        let mut out: Vec<Contact> = rows
+            .iter()
+            .filter_map(|d| serde_json::from_str(d).ok())
+            .collect();
+        out.sort_by_key(|c| (c.name.to_lowercase(), c.emails.first().cloned()));
+        Ok(out)
     }
 
     // -- reminders already shown ---------------------------------------------------------------
@@ -482,5 +609,57 @@ mod tests {
         store.prune_fired(200).unwrap();
         assert!(!store.was_fired("a").unwrap());
         assert!(store.was_fired("b").unwrap());
+    }
+
+    #[test]
+    fn push_requests_add_up_until_pushed() {
+        let store = Store::open_in_memory().unwrap();
+        let kmeet = KmeetOptions {
+            lobby: true,
+            ..Default::default()
+        };
+        let id = store
+            .save_local_with(
+                None,
+                &event("Kickoff"),
+                &PushRequest {
+                    notify: true,
+                    kmeet: Some(kmeet),
+                },
+            )
+            .unwrap();
+        // a later edit without a request keeps the earlier one
+        store
+            .save_local_with(Some(id), &event("Kickoff 2"), &PushRequest::default())
+            .unwrap();
+        assert_eq!(
+            store.push_request(id).unwrap(),
+            PushRequest {
+                notify: true,
+                kmeet: Some(kmeet)
+            }
+        );
+        let mut ev = event("Kickoff 2");
+        ev.server_id = Some(9);
+        store.mark_pushed(id, &ev, &serde_json::json!({})).unwrap();
+        assert_eq!(store.push_request(id).unwrap(), PushRequest::default());
+    }
+
+    #[test]
+    fn contacts_sorted_by_name() {
+        let store = Store::open_in_memory().unwrap();
+        let c = |id, name: &str| Contact {
+            id,
+            name: name.into(),
+            emails: vec![format!("{id}@x.dk")],
+        };
+        store.replace_contacts(&[c(1, "bo"), c(2, "Anna")]).unwrap();
+        let names: Vec<String> = store
+            .contacts()
+            .unwrap()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, ["Anna", "bo"]);
     }
 }

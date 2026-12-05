@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from dateutil import rrule as du_rrule
 
 TOKEN = "test-token"
+NO_KMEET_TOKEN = "test-token-no-kmeet"
 
 
 MAX_LIST_DAYS = 31   # real API: 31 days worked, 92 refused (exact limit unknown, stay strict)
@@ -120,7 +121,9 @@ def make_handler(fake):
             return json.loads(self.rfile.read(n)) if n else {}
 
         def _handle(self, method):
-            if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+            auth = self.headers.get("Authorization")
+            # NO_KMEET_TOKEN: a token without the kmeet scope (403 on /1/kmeet/rooms only)
+            if auth not in (f"Bearer {TOKEN}", f"Bearer {NO_KMEET_TOKEN}"):
                 return self._send(401, {"result": "error", "error": {"code": "not_authorized",
                                                                        "description": "Invalid token"}})
             u = urlparse(self.path)
@@ -169,6 +172,9 @@ def make_handler(fake):
                         del fake.events[eid]
                         return ok(True)
                 if p == "/1/kmeet/rooms" and method == "POST":
+                    if auth == f"Bearer {NO_KMEET_TOKEN}":
+                        return self._send(403, {"result": "error", "error": {
+                            "code": "forbidden", "description": "Insufficient scope"}})
                     fake.next_id += 1
                     name = f"room-{fake.next_id}"
                     fake.events[fake.next_id] = {

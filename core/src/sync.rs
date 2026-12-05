@@ -13,7 +13,7 @@ use chrono::{DateTime, Local, NaiveDate};
 use serde_json::Value;
 
 use crate::api::{ApiError, InfomaniakApi};
-use crate::model::{local_timezone, Event, When};
+use crate::model::{local_timezone, random_kmeet_url, Contact, Event, Profile, When};
 use crate::recur;
 use crate::store::{Store, StoredEvent};
 
@@ -27,7 +27,8 @@ pub const INTERVAL: Duration = Duration::from_secs(5 * 60);
 #[derive(Debug, Clone, PartialEq)]
 pub enum SyncStatus {
     Syncing,
-    /// When, and the read-only calendars that could not be read (by name).
+    /// When, and notes for the status line (a calendar that could not be read, a kMeet room that
+    /// could not be made).
     Synced(DateTime<Local>, Vec<String>),
     Offline(String),
     AuthFailed,
@@ -90,7 +91,7 @@ impl SyncEngine {
                 loop {
                     on_status(SyncStatus::Syncing);
                     on_status(match run_once(&store, &api) {
-                        Ok(unreadable) => SyncStatus::Synced(Local::now(), unreadable),
+                        Ok(notes) => SyncStatus::Synced(Local::now(), notes),
                         Err(e) => match e.downcast_ref::<ApiError>() {
                             Some(ApiError::Network(m)) => SyncStatus::Offline(m.clone()),
                             Some(ApiError::Auth) => SyncStatus::AuthFailed,
@@ -143,15 +144,20 @@ impl Drop for SyncEngine {
     }
 }
 
-/// One full round: push, then pull. Returns the (read-only) calendars that could not be read.
+/// How often the address book is fetched again.
+const CONTACTS_EVERY: i64 = 3600;
+
+/// One full round: push, then pull. Returns notes for the status line.
 pub fn run_once(store: &Store, api: &InfomaniakApi) -> Result<Vec<String>> {
-    push(store, api)?;
-    pull(store, api)
+    let mut notes = push(store, api)?;
+    notes.extend(pull(store, api)?);
+    Ok(notes)
 }
 
 /// Network and auth errors abort the round (try again later); other API errors are stored on the row
 /// and the next row is tried.
-fn push(store: &Store, api: &InfomaniakApi) -> Result<()> {
+fn push(store: &Store, api: &InfomaniakApi) -> Result<Vec<String>> {
+    let mut notes = Vec::new();
     let read_only: HashSet<i64> = store
         .calendars()?
         .iter()
@@ -164,24 +170,30 @@ fn push(store: &Store, api: &InfomaniakApi) -> Result<()> {
             continue;
         }
         match push_one(store, api, &row) {
-            Ok(()) => {}
+            Ok(note) => notes.extend(note),
             Err(e) => match e.downcast_ref::<ApiError>() {
                 Some(ApiError::Network(_)) | Some(ApiError::Auth) => return Err(e),
                 _ => store.mark_error(row.local_id, &format!("{e:#}"))?,
             },
         }
     }
-    Ok(())
+    Ok(notes)
 }
 
-fn push_one(store: &Store, api: &InfomaniakApi, row: &StoredEvent) -> Result<()> {
+/// One dirty row. A note comes back when it was pushed with less than asked (no kMeet room).
+fn push_one(store: &Store, api: &InfomaniakApi, row: &StoredEvent) -> Result<Option<String>> {
     let ev = &row.event;
     if row.deleted {
         if let Some(id) = ev.server_id {
             api.delete_event(id, ev.calendar_id, !ev.attendees.is_empty())?;
         }
-        return store.forget(row.local_id);
+        store.forget(row.local_id)?;
+        return Ok(None);
     }
+    let req = store.push_request(row.local_id)?;
+    let notify = |body: &mut Value, ev: &Event| {
+        body["notifyAttendees"] = Value::Bool(req.notify && !ev.attendees.is_empty());
+    };
     let fresh = match ev.server_id {
         Some(id) => match api.event(id) {
             Ok(v) => Some(v),
@@ -190,28 +202,72 @@ fn push_one(store: &Store, api: &InfomaniakApi, row: &StoredEvent) -> Result<()>
         },
         None => None,
     };
-    match fresh {
-        Some(fresh_raw) => {
-            let fresh_ev = Event::from_api(&fresh_raw)?;
-            let merged = match row.server_raw.as_ref().map(Event::from_api).transpose()? {
-                Some(base) => merge(ev, &base, &fresh_ev),
-                None => ev.clone(),
-            };
-            let body = merged.to_api(Some(&fresh_raw))?;
-            api.update_event(fresh_ev.server_id.unwrap_or_default(), &body)?;
-            store.mark_pushed(row.local_id, &merged, &body)
-        }
-        None => {
-            let mut new = ev.clone();
-            new.server_id = None;
-            let id = api.create_event(&new.to_api(None)?)?;
-            new.server_id = Some(id);
-            let raw = api
-                .event(id)
-                .unwrap_or_else(|_| new.to_api(None).unwrap_or(Value::Null));
-            store.mark_pushed(row.local_id, &new, &raw)
+    if let Some(fresh_raw) = fresh {
+        let fresh_ev = Event::from_api(&fresh_raw)?;
+        let merged = match row.server_raw.as_ref().map(Event::from_api).transpose()? {
+            Some(base) => merge(ev, &base, &fresh_ev),
+            None => ev.clone(),
+        };
+        let mut body = merged.to_api(Some(&fresh_raw))?;
+        notify(&mut body, &merged);
+        api.update_event(fresh_ev.server_id.unwrap_or_default(), &body)?;
+        store.mark_pushed(row.local_id, &merged, &body)?;
+        return Ok(None);
+    }
+
+    let mut new = ev.clone();
+    new.server_id = None;
+    let mut note = None;
+    // a new kMeet meeting: the room API makes the room and its event; the rest is a PUT on it
+    if let (Some(opts), None, When::Timed { .. }) = (req.kmeet, &new.meet_url, &new.when) {
+        let times = new.to_api(None)?;
+        let field = |k: &str| times[k].as_str().unwrap_or_default().to_string();
+        let title = if new.title.trim().is_empty() {
+            "Meeting"
+        } else {
+            new.title.as_str()
+        };
+        match api.create_kmeet_room(
+            new.calendar_id,
+            title,
+            (&field("start"), &field("end"), &field("timezone_start")),
+            &opts,
+        ) {
+            Ok((url, event_id)) => {
+                new.meet_url = Some(url);
+                if let Some(id) = event_id {
+                    new.server_id = Some(id);
+                    store.room_created(row.local_id, &new)?;
+                    let fresh = api.event(id).ok();
+                    let mut body = new.to_api(fresh.as_ref())?;
+                    notify(&mut body, &new);
+                    api.update_event(id, &body)?;
+                    store.mark_pushed(row.local_id, &new, &body)?;
+                    return Ok(None);
+                }
+            }
+            Err(ApiError::Network(m)) => return Err(ApiError::Network(m).into()),
+            // a token without the kmeet scope is refused here (and only here)
+            Err(e) => {
+                log::warn!("kMeet room for event {} not made: {e}", row.local_id);
+                note = Some(
+                    "Infomaniak did not make a kMeet room (does the token have the kmeet scope?): \
+                     a plain kMeet link was added instead"
+                        .to_string(),
+                );
+            }
         }
     }
+    if req.kmeet.is_some() && new.meet_url.is_none() {
+        new.meet_url = Some(random_kmeet_url());
+    }
+    let mut body = new.to_api(None)?;
+    notify(&mut body, &new);
+    let id = api.create_event(&body)?;
+    new.server_id = Some(id);
+    let raw = api.event(id).unwrap_or(body);
+    store.mark_pushed(row.local_id, &new, &raw)?;
+    Ok(note)
 }
 
 /// The calendars that could not be read are returned by name.
@@ -223,15 +279,25 @@ fn pull(store: &Store, api: &InfomaniakApi) -> Result<Vec<String>> {
         .collect();
     store.replace_calendars(&cals)?;
 
-    let tz = api
-        .profile()
-        .ok()
+    let profile = api.profile().ok();
+    if let Some(p) = &profile {
+        let me = Profile {
+            email: p["email"].as_str().unwrap_or_default().to_string(),
+            name: p["display_name"].as_str().unwrap_or_default().to_string(),
+        };
+        if !me.email.is_empty() {
+            store.set_meta("profile", &serde_json::to_string(&me)?)?;
+        }
+    }
+    let tz = profile
+        .as_ref()
         .and_then(|p| {
             p["preferences"]["timezone"]["name"]
                 .as_str()
                 .map(str::to_string)
         })
         .unwrap_or_else(local_timezone);
+    pull_contacts(store, api)?;
     log::debug!("profile time zone {tz}");
     let today = Local::now().date_naive();
     let first = today - chrono::Duration::days(PAST_DAYS);
@@ -253,7 +319,35 @@ fn pull(store: &Store, api: &InfomaniakApi) -> Result<Vec<String>> {
             r => r?,
         }
     }
-    Ok(unreadable)
+    Ok(if unreadable.is_empty() {
+        vec![]
+    } else {
+        vec![format!(
+            "Infomaniak could not give the events of {} (tried again at the next sync)",
+            unreadable.join(", ")
+        )]
+    })
+}
+
+/// The address book, at most once an hour. Only a network problem stops the round.
+fn pull_contacts(store: &Store, api: &InfomaniakApi) -> Result<()> {
+    let now = Local::now().timestamp();
+    let last: i64 = store
+        .meta("contacts_at")?
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(0);
+    if now - last < CONTACTS_EVERY {
+        return Ok(());
+    }
+    match api.contacts() {
+        Ok(list) => {
+            let contacts: Vec<Contact> = list.iter().filter_map(Contact::from_api).collect();
+            store.replace_contacts(&contacts)?;
+        }
+        Err(ApiError::Network(m)) => return Err(ApiError::Network(m).into()),
+        Err(e) => log::warn!("contacts not fetched: {e}"),
+    }
+    store.set_meta("contacts_at", &now.to_string())
 }
 
 fn is_auth(e: &anyhow::Error) -> bool {

@@ -1,8 +1,15 @@
 // The event editor window. Rust (app/src/editor.rs) fills the fields, moves the end when the start
 // moves, validates and saves; this file only shows the form.
 
-import { Button, CheckBox, ComboBox, LineEdit, Palette, SpinBox, TextEdit } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, SpinBox, TextEdit } from "std-widgets.slint";
 import { MiniCalendar, MiniDay } from "minical.slint";
+
+// a participant line: name (or address), the address when there is a name, the answer
+export struct Guest {
+    name: string,
+    address: string,
+    state: string,
+}
 
 export struct Day {
     year: int,
@@ -10,12 +17,20 @@ export struct Day {
     day: int,
 }
 
+component Hint inherits Text {
+    color: Palette.foreground;
+    opacity: 0.65;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
 component Label inherits Text {
     color: Palette.foreground;
     font-size: 13px;
     vertical-alignment: center;
     horizontal-alignment: right;
-    min-width: 76px;
+    // fixed: the column must not change width when rows come and go
+    width: 84px;
 }
 
 // A button showing a date that opens the mini calendar under it. Rust fills the calendar for the field
@@ -76,9 +91,10 @@ component DateField {
 export component EditorWindow inherits Window {
     title: root.is-new ? "New event – Calendula" : "Edit event – Calendula";
     icon: @image-url("calendula.svg");
-    preferred-width: 520px;
+    preferred-width: 540px;
+    preferred-height: 720px;
     min-width: 460px;
-    min-height: 560px;
+    min-height: 420px;
 
     in property <bool> is-new;
     in property <[string]> calendars;
@@ -99,6 +115,22 @@ export component EditorWindow inherits Window {
     in-out property <int> count: 10;
     in-out property <string> location;
     in-out property <string> notes;
+    // kMeet: on/off, the link it has (empty for a new one), options for a new room
+    in-out property <bool> kmeet;
+    in property <string> meet-url;
+    in-out property <bool> k-lobby;
+    in-out property <bool> k-password;
+    in-out property <bool> k-muted;
+    in-out property <bool> k-e2ee;
+    // participants: the field, contact suggestions for it, the people added
+    in-out property <string> guest-text;
+    in property <[string]> suggestions;
+    in property <[Guest]> guests;
+    in-out property <bool> notify;
+    callback guest-edited();
+    callback guest-add();
+    callback guest-picked(int);
+    callback guest-removed(int);
     in property <[string]> reminder-options;
     in-out property <int> reminder-index;
     // "This is a repeating event: ..." when editing a series
@@ -121,202 +153,344 @@ export component EditorWindow inherits Window {
 
     forward-focus: title-edit;
 
+    // the form scrolls (participants and kMeet options make it long); the buttons stay
     VerticalLayout {
-        padding: 18px;
-        spacing: 12px;
-
-        GridLayout {
-            spacing: 10px;
+        form := ScrollView {
             vertical-stretch: 1;
+            VerticalLayout {
+                width: form.visible-width;
+                // packed at the top: spare height must not stretch the rows
+                alignment: start;
+                padding: 18px;
+                padding-bottom: 8px;
+                GridLayout {
+                    spacing: 10px;
+                    vertical-stretch: 1;
 
-            Row {
-                Label { text: "Title"; }
-                title-edit := LineEdit {
-                    text <=> root.title-text;
-                    placeholder-text: "New event";
-                    accepted => { root.save(); }
-                }
-            }
-            Row {
-                Label { text: "Calendar"; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 14px;
-                            height: 14px;
-                            border-radius: 3px;
-                            background: root.calendar-colors[root.calendar-index];
+                    Row {
+                        Label { text: "Title"; }
+                        title-edit := LineEdit {
+                            text <=> root.title-text;
+                            placeholder-text: "New event";
+                            accepted => { root.save(); }
                         }
                     }
-                    ComboBox {
-                        model: root.calendars;
-                        current-index <=> root.calendar-index;
+                    Row {
+                        Label { text: "Calendar"; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 14px;
+                                    height: 14px;
+                                    border-radius: 3px;
+                                    background: root.calendar-colors[root.calendar-index];
+                                }
+                            }
+                            ComboBox {
+                                model: root.calendars;
+                                current-index <=> root.calendar-index;
+                            }
+                        }
                     }
-                }
-            }
-            Row {
-                Rectangle { }
-                CheckBox {
-                    text: "All day";
-                    checked <=> root.all-day;
-                    toggled => { root.start-changed(); }
-                }
-            }
-            Row {
-                Label { text: "Starts"; }
-                HorizontalLayout {
-                    spacing: 6px;
-                    DateField {
-                        which: 0;
-                        text: root.format-day(root.start-day);
-                        mini-title: root.mini-title;
-                        mini-days: root.mini-days;
-                        mini-weeks: root.mini-weeks;
-                        opened(w) => { root.picker-opened(w); }
-                        prev => { root.picker-prev(); }
-                        next => { root.picker-next(); }
-                        picked(w, i) => { root.picker-picked(w, i); }
+                    Row {
+                        Rectangle { }
+                        CheckBox {
+                            text: "All day";
+                            checked <=> root.all-day;
+                            toggled => { root.start-changed(); }
+                        }
                     }
-                    if !root.all-day: LineEdit {
-                        width: 100px;
-                        text <=> root.start-time;
-                        input-type: text;
-                        edited => { root.start-changed(); }
+                    Row {
+                        Label { text: "Starts"; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            DateField {
+                                which: 0;
+                                text: root.format-day(root.start-day);
+                                mini-title: root.mini-title;
+                                mini-days: root.mini-days;
+                                mini-weeks: root.mini-weeks;
+                                opened(w) => { root.picker-opened(w); }
+                                prev => { root.picker-prev(); }
+                                next => { root.picker-next(); }
+                                picked(w, i) => { root.picker-picked(w, i); }
+                            }
+                            if !root.all-day: LineEdit {
+                                width: 100px;
+                                text <=> root.start-time;
+                                input-type: text;
+                                edited => { root.start-changed(); }
+                            }
+                        }
                     }
-                }
-            }
-            Row {
-                Label { text: "Ends"; }
-                HorizontalLayout {
-                    spacing: 6px;
-                    DateField {
-                        which: 1;
-                        text: root.format-day(root.end-day);
-                        mini-title: root.mini-title;
-                        mini-days: root.mini-days;
-                        mini-weeks: root.mini-weeks;
-                        opened(w) => { root.picker-opened(w); }
-                        prev => { root.picker-prev(); }
-                        next => { root.picker-next(); }
-                        picked(w, i) => { root.picker-picked(w, i); }
+                    Row {
+                        Label { text: "Ends"; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            DateField {
+                                which: 1;
+                                text: root.format-day(root.end-day);
+                                mini-title: root.mini-title;
+                                mini-days: root.mini-days;
+                                mini-weeks: root.mini-weeks;
+                                opened(w) => { root.picker-opened(w); }
+                                prev => { root.picker-prev(); }
+                                next => { root.picker-next(); }
+                                picked(w, i) => { root.picker-picked(w, i); }
+                            }
+                            if !root.all-day: LineEdit {
+                                width: 100px;
+                                text <=> root.end-time;
+                            }
+                        }
                     }
-                    if !root.all-day: LineEdit {
-                        width: 100px;
-                        text <=> root.end-time;
+                    Row {
+                        Label { text: "Repeat"; }
+                        ComboBox {
+                            model: root.repeat-options;
+                            current-index <=> root.repeat-index;
+                        }
                     }
-                }
-            }
-            Row {
-                Label { text: "Repeat"; }
-                ComboBox {
-                    model: root.repeat-options;
-                    current-index <=> root.repeat-index;
-                }
-            }
-            if root.repeat-index == 6: Row {
-                Rectangle { }
-                LineEdit {
-                    text <=> root.custom-rule;
-                    placeholder-text: "e.g. FREQ=WEEKLY;INTERVAL=2;BYDAY=TU";
-                }
-            }
-            if root.repeat-index > 0: Row {
-                Label { text: "Repeat ends"; }
-                HorizontalLayout {
-                    spacing: 6px;
-                    ComboBox {
-                        model: ["Never", "On a date", "After a number of times"];
-                        current-index <=> root.ends-index;
+                    if root.repeat-index == 6: Row {
+                        Rectangle { }
+                        LineEdit {
+                            text <=> root.custom-rule;
+                            placeholder-text: "e.g. FREQ=WEEKLY;INTERVAL=2;BYDAY=TU";
+                        }
                     }
-                    if root.ends-index == 1: DateField {
-                        which: 2;
-                        text: root.format-day(root.until-day);
-                        mini-title: root.mini-title;
-                        mini-days: root.mini-days;
-                        mini-weeks: root.mini-weeks;
-                        opened(w) => { root.picker-opened(w); }
-                        prev => { root.picker-prev(); }
-                        next => { root.picker-next(); }
-                        picked(w, i) => { root.picker-picked(w, i); }
+                    if root.repeat-index > 0: Row {
+                        Label { text: "Repeat ends"; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ComboBox {
+                                model: ["Never", "On a date", "After a number of times"];
+                                current-index <=> root.ends-index;
+                            }
+                            if root.ends-index == 1: DateField {
+                                which: 2;
+                                text: root.format-day(root.until-day);
+                                mini-title: root.mini-title;
+                                mini-days: root.mini-days;
+                                mini-weeks: root.mini-weeks;
+                                opened(w) => { root.picker-opened(w); }
+                                prev => { root.picker-prev(); }
+                                next => { root.picker-next(); }
+                                picked(w, i) => { root.picker-picked(w, i); }
+                            }
+                            if root.ends-index == 2: SpinBox {
+                                width: 110px;
+                                minimum: 1;
+                                maximum: 999;
+                                value <=> root.count;
+                            }
+                        }
                     }
-                    if root.ends-index == 2: SpinBox {
-                        width: 110px;
-                        minimum: 1;
-                        maximum: 999;
-                        value <=> root.count;
+                    if root.note != "": Row {
+                        Rectangle { }
+                        Text {
+                            text: root.note;
+                            color: Palette.foreground;
+                            opacity: 0.65;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
                     }
-                }
-            }
-            if root.note != "": Row {
-                Rectangle { }
-                Text {
-                    text: root.note;
-                    color: Palette.foreground;
-                    opacity: 0.65;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-            }
-            Row {
-                Label { text: "Location"; }
-                LineEdit {
-                    text <=> root.location;
-                    placeholder-text: "Add a place";
-                }
-            }
-            Row {
-                Label { text: "Reminder"; }
-                HorizontalLayout {
-                    spacing: 10px;
-                    ComboBox {
-                        model: root.reminder-options;
-                        current-index <=> root.reminder-index;
+                    Row {
+                        Label { text: "Location"; }
+                        LineEdit {
+                            text <=> root.location;
+                            placeholder-text: "Add a place";
+                        }
                     }
-                    Text {
-                        text: "on this computer";
-                        color: Palette.foreground;
-                        opacity: 0.65;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
+                    Row {
+                        Label { text: "Video"; }
+                        CheckBox {
+                            text: "kMeet video meeting";
+                            checked <=> root.kmeet;
+                        }
                     }
-                }
-            }
-            Row {
-                Label {
-                    text: "Notes";
-                    vertical-alignment: top;
-                }
-                TextEdit {
-                    text <=> root.notes;
-                    min-height: 110px;
-                    wrap: word-wrap;
-                    vertical-stretch: 1;
+                    if root.kmeet && root.meet-url != "": Row {
+                        Rectangle { }
+                        LineEdit {
+                            text: root.meet-url;
+                            read-only: true;
+                        }
+                    }
+                    if root.kmeet && root.meet-url == "" && root.is-new: Row {
+                        Rectangle { }
+                        VerticalLayout {
+                            spacing: 2px;
+                            CheckBox { text: "Waiting room: you let people in"; checked <=> root.k-lobby; }
+                            CheckBox { text: "Require a password"; checked <=> root.k-password; }
+                            CheckBox { text: "Microphones muted when people join"; checked <=> root.k-muted; }
+                            CheckBox { text: "End-to-end encryption"; checked <=> root.k-e2ee; }
+                            Hint { text: "The meeting room is made on Infomaniak when the event is sent."; }
+                        }
+                    }
+                    if root.kmeet && root.meet-url == "" && !root.is-new: Row {
+                        Rectangle { }
+                        Hint { text: "A kMeet link is added when you save."; }
+                    }
+                    Row {
+                        Label { text: "People"; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            guest-edit := LineEdit {
+                                text <=> root.guest-text;
+                                placeholder-text: "Name or e-mail, then Enter";
+                                edited => { root.guest-edited(); }
+                                accepted => { root.guest-add(); }
+                            }
+                            Button {
+                                text: "Add";
+                                clicked => { root.guest-add(); }
+                            }
+                        }
+                    }
+                    if root.suggestions.length > 0: Row {
+                        Rectangle { }
+                        Rectangle {
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: Palette.foreground.transparentize(0.8);
+                            VerticalLayout {
+                                padding: 3px;
+                                for s[i] in root.suggestions: Rectangle {
+                                    height: 26px;
+                                    border-radius: 4px;
+                                    background: pick.has-hover ? Palette.foreground.transparentize(0.9) : transparent;
+                                    Text {
+                                        x: 8px;
+                                        width: parent.width - 16px;
+                                        text: s;
+                                        color: Palette.foreground;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    pick := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.guest-picked(i);
+                                            guest-edit.focus();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.guests.length > 0: Row {
+                        Rectangle { }
+                        VerticalLayout {
+                            spacing: 2px;
+                            for g[i] in root.guests: HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: g.name;
+                                    color: Palette.foreground;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: g.address;
+                                    color: Palette.foreground;
+                                    opacity: 0.6;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                Text {
+                                    text: g.state;
+                                    color: Palette.foreground;
+                                    opacity: 0.6;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    width: 22px;
+                                    height: 22px;
+                                    border-radius: 11px;
+                                    background: rm.has-hover ? Palette.foreground.transparentize(0.88) : transparent;
+                                    Text {
+                                        text: "✕";
+                                        color: Palette.foreground;
+                                        opacity: 0.7;
+                                        font-size: 12px;
+                                    }
+                                    rm := TouchArea { clicked => { root.guest-removed(i); } }
+                                }
+                            }
+                        }
+                    }
+                    if root.guests.length > 0: Row {
+                        Rectangle { }
+                        CheckBox {
+                            text: "Send invitations / updates by e-mail";
+                            checked <=> root.notify;
+                        }
+                    }
+                    Row {
+                        Label { text: "Reminder"; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            ComboBox {
+                                model: root.reminder-options;
+                                current-index <=> root.reminder-index;
+                            }
+                            Text {
+                                text: "on this computer";
+                                color: Palette.foreground;
+                                opacity: 0.65;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
+                    Row {
+                        Label {
+                            text: "Notes";
+                            vertical-alignment: top;
+                        }
+                        TextEdit {
+                            text <=> root.notes;
+                            min-height: 110px;
+                            wrap: word-wrap;
+                            vertical-stretch: 1;
+                        }
+                    }
                 }
             }
         }
-
-        if root.error != "": Text {
-            text: root.error;
-            color: #e01b24;
-            font-size: 13px;
-            wrap: word-wrap;
-        }
-
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: end;
+        VerticalLayout {
             vertical-stretch: 0;
-            Button {
-                text: "Cancel";
-                clicked => { root.cancel(); }
+            padding: 18px;
+            padding-top: 8px;
+            spacing: 12px;
+            if root.error != "": Text {
+                text: root.error;
+                color: #e01b24;
+                font-size: 13px;
+                wrap: word-wrap;
             }
-            Button {
-                text: "Save";
-                primary: true;
-                clicked => { root.save(); }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                vertical-stretch: 0;
+                Button {
+                    text: "Cancel";
+                    clicked => { root.cancel(); }
+                }
+                Button {
+                    text: "Save";
+                    primary: true;
+                    clicked => { root.save(); }
+                }
             }
         }
     }

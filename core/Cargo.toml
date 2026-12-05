@@ -20,6 +20,7 @@ iana-time-zone.workspace = true
 rusqlite.workspace = true
 ureq.workspace = true
 rrule.workspace = true
+getrandom.workspace = true
 
 # The token store. Linux: the Secret Service directly, to share the Python app's libsecret entry
 # (keyring-rs only finds items it wrote itself). macOS / Windows: keyring-rs, same service and account.

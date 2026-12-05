@@ -29,7 +29,7 @@ use calendula_core::store::{Store, StoredEvent};
 use calendula_core::sync::{SyncEngine, SyncStatus};
 use calendula_core::{config, APP_NAME, VERSION};
 use chrono::{Datelike, Duration, Local, Months, NaiveDate, NaiveDateTime, Timelike};
-use edit_window::{OnSave, Target};
+use edit_window::{OnSave, People, Target};
 use editor::Form;
 use slint::{Color, ModelRc, SharedString, VecModel};
 use view::{first_of_month, Nav, View};
@@ -253,14 +253,10 @@ fn delete(store: &Store, id: i64, occ: &When, this_and_later: bool) -> Result<()
 fn status_text(s: &SyncStatus) -> String {
     match s {
         SyncStatus::Syncing => "Syncing…".into(),
-        SyncStatus::Synced(at, unreadable) if unreadable.is_empty() => {
-            format!("Synced {}", at.format("%H:%M"))
-        }
-        SyncStatus::Synced(at, unreadable) => format!(
-            "Synced {} · Infomaniak could not give the events of {} (tried again at the next sync)",
-            at.format("%H:%M"),
-            unreadable.join(", ")
-        ),
+        SyncStatus::Synced(at, notes) => std::iter::once(format!("Synced {}", at.format("%H:%M")))
+            .chain(notes.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(" · "),
         SyncStatus::Offline(why) => format!("Offline – changes are kept and sent later ({why})"),
         SyncStatus::AuthFailed => "The API token was refused – check it and its scopes".into(),
         SyncStatus::Error(e) => format!("Sync error: {e}"),
@@ -511,10 +507,18 @@ fn main() -> Result<()> {
     };
     let on_save: OnSave = {
         let (store, changed) = (store.clone(), changed.clone());
-        Rc::new(move |id, ev| {
-            store.save_local(id, ev)?;
+        Rc::new(move |id, ev, req| {
+            store.save_local_with(id, ev, req)?;
             changed();
             Ok(())
+        })
+    };
+    // the address book and the account, for the editor's participants
+    let people = {
+        let store = store.clone();
+        Rc::new(move || People {
+            contacts: store.contacts().unwrap_or_default(),
+            me: store.profile().ok().flatten(),
         })
     };
     let editors = edit_window::Slot::default();
@@ -531,11 +535,12 @@ fn main() -> Result<()> {
     };
 
     let create: Rc<dyn Fn(NaiveDateTime)> = {
-        let (weak, editors, on_save, writable) = (
+        let (weak, editors, on_save, writable, people) = (
             ui.as_weak(),
             editors.clone(),
             on_save.clone(),
             writable.clone(),
+            people.clone(),
         );
         Rc::new(move |start| {
             let cals = writable();
@@ -552,8 +557,13 @@ fn main() -> Result<()> {
                 orig: None,
                 occurrence: None,
             };
-            if let Err(e) = editors.open(Form::new_at(start, cal.id), target, cals, on_save.clone())
-            {
+            if let Err(e) = editors.open(
+                Form::new_at(start, cal.id),
+                target,
+                cals,
+                people(),
+                on_save.clone(),
+            ) {
                 log::error!("cannot open the editor: {e:#}");
             }
         })
@@ -593,11 +603,12 @@ fn main() -> Result<()> {
     });
 
     ui.on_edit_selected({
-        let (state, editors, on_save, writable) = (
+        let (state, editors, on_save, writable, people) = (
             state.clone(),
             editors.clone(),
             on_save.clone(),
             writable.clone(),
+            people.clone(),
         );
         move || {
             let Some((id, occ)) = state.borrow().selected.clone() else {
@@ -617,7 +628,7 @@ fn main() -> Result<()> {
                 occurrence: row.event.is_recurring().then_some(occ),
                 orig: Some(row.event),
             };
-            if let Err(e) = editors.open(form, target, writable(), on_save.clone()) {
+            if let Err(e) = editors.open(form, target, writable(), people(), on_save.clone()) {
                 log::error!("cannot open the editor: {e:#}");
             }
         }

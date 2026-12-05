@@ -128,7 +128,7 @@ fn starts_later(occ: &When, series: &When) -> bool {
     }
 }
 
-fn state_label(state: &str) -> (&'static str, &'static str) {
+pub fn state_label(state: &str) -> (&'static str, &'static str) {
     match state.to_ascii_uppercase().as_str() {
         "ACCEPTED" => ("✔", "accepted"),
         "DECLINED" => ("✘", "declined"),

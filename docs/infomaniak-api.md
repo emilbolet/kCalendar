@@ -50,6 +50,12 @@ Attendee `state`: `ACCEPTED`, `DECLINED`, `TENTATIVE`, `NEEDS-ACTION`. The organ
 enable_moderator_video, start_audio_only, lobby_enabled, password_enabled, e2ee_enabled}`.
 A room can also be just a URL: `https://kmeet.infomaniak.com/<unique-id>` (no API call, no options).
 
+How the app uses it: `POST /1/kmeet/rooms` makes the room and an event with just the title and times;
+then a `PUT` on that event (`event_id`) adds description, location, attendees, rule and
+`notifyAttendees`. A refused room (a token without the `kmeet` scope; status assumed 403, not yet seen)
+falls back to a plain link. Not yet seen against the real API: the answer's exact shape, and whether
+`notifyAttendees: true` on that PUT sends the invitations.
+
 ## Seen in a real probe (2026-12-03)
 
 - `GET /2/profile`: has `email`, `display_name`, `first_name`, `last_name`, `id` and

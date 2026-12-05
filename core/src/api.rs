@@ -176,6 +176,56 @@ impl InfomaniakApi {
     }
 }
 
+impl InfomaniakApi {
+    /// The address book: `data[]` with `id`, `name`, `emails[]`.
+    pub fn contacts(&self) -> ApiResult<Vec<Value>> {
+        let data = self.call(
+            "GET",
+            "/1/calendar/pim/contact/all",
+            &[("with", "emails")],
+            None,
+        )?;
+        Ok(data.as_array().cloned().unwrap_or_default())
+    }
+
+    /// Creates a kMeet room and its calendar event. `start`/`end` are wall clock `Y-m-d H:i:s` in
+    /// `tz`. Returns the room URL and the new event's id (when the answer has one).
+    pub fn create_kmeet_room(
+        &self,
+        calendar_id: i64,
+        title: &str,
+        (start, end, tz): (&str, &str, &str),
+        opts: &crate::model::KmeetOptions,
+    ) -> ApiResult<(String, Option<i64>)> {
+        let host = crate::model::KMEET_HOST;
+        let body = json!({
+            "calendar_id": calendar_id,
+            "starting_at": start,
+            "ending_at": end,
+            "timezone": tz,
+            "hostname": host,
+            "title": title,
+            "options": {
+                "subject": title,
+                "start_audio_muted": opts.muted,
+                "enable_recording": false,
+                "enable_moderator_video": true,
+                "start_audio_only": false,
+                "lobby_enabled": opts.lobby,
+                "password_enabled": opts.password,
+                "e2ee_enabled": opts.e2ee,
+            },
+        });
+        let data = self.call("POST", "/1/kmeet/rooms", &[], Some(&body))?;
+        let name = data["name"].as_str().ok_or_else(|| ApiError::Api {
+            status: 200,
+            message: "kMeet answered without a room name".into(),
+        })?;
+        let host = data["hostname"].as_str().unwrap_or(host);
+        Ok((format!("https://{host}/{name}"), data["event_id"].as_i64()))
+    }
+}
+
 /// The scopes a token needs, as the Infomaniak Manager names them.
 pub const TOKEN_SCOPES: &str = "workspace:calendar, user_info, kmeet";
 

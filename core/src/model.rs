@@ -238,12 +238,32 @@ impl Event {
         );
         o.entry("freebusy").or_insert(json!("busy"));
         o.entry("type").or_insert(json!("event"));
+        // an attendee the server has already keeps its other keys (contactId, ...)
+        let known: Vec<Value> = o
+            .get("attendees")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         let attendees: Vec<Value> = self
             .attendees
             .iter()
             .map(|a| {
-                json!({"className": "Attendee", "address": a.address, "name": a.name,
-                       "state": a.state, "organizer": a.organizer})
+                let mut obj = known
+                    .iter()
+                    .find(|k| {
+                        k["address"]
+                            .as_str()
+                            .is_some_and(|x| x.eq_ignore_ascii_case(&a.address))
+                    })
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                obj.insert("className".into(), json!("Attendee"));
+                obj.insert("address".into(), json!(a.address));
+                obj.insert("name".into(), json!(a.name));
+                obj.insert("state".into(), json!(a.state));
+                obj.insert("organizer".into(), json!(a.organizer));
+                Value::Object(obj)
             })
             .collect();
         o.insert("attendees".into(), Value::Array(attendees));
@@ -254,6 +274,143 @@ impl Event {
         }
         Ok(Value::Object(o))
     }
+}
+
+/// A contact from the address book, for participant suggestions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Contact {
+    pub id: i64,
+    pub name: String,
+    pub emails: Vec<String>,
+}
+
+impl Contact {
+    /// `{id, name, emails[]}`; e-mails may also come as objects with `address`/`email`/`value`.
+    pub fn from_api(v: &Value) -> Option<Contact> {
+        let emails: Vec<String> = v["emails"]
+            .as_array()?
+            .iter()
+            .filter_map(|e| {
+                e.as_str()
+                    .or_else(|| {
+                        ["address", "email", "value"]
+                            .iter()
+                            .find_map(|k| e[*k].as_str())
+                    })
+                    .map(|s| s.trim().to_string())
+            })
+            .filter(|e| e.contains('@'))
+            .collect();
+        if emails.is_empty() {
+            return None;
+        }
+        Some(Contact {
+            id: v["id"].as_i64()?,
+            name: v["name"].as_str().unwrap_or("").trim().to_string(),
+            emails,
+        })
+    }
+}
+
+/// The account's own address and name (from `/2/profile`): the organizer of invitations.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub email: String,
+    pub name: String,
+}
+
+/// Participants for `emails`, in that order: people already invited keep their answer, new ones
+/// wait for one (`NEEDS-ACTION`). With guests, the organizer (`me`) is added like the web app does.
+pub fn build_attendees(
+    emails: &[String],
+    existing: &[Attendee],
+    contacts: &[Contact],
+    me: Option<&Profile>,
+) -> Vec<Attendee> {
+    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    let contact_name = |addr: &str| {
+        contacts
+            .iter()
+            .find(|c| c.emails.iter().any(|e| same(e, addr)))
+            .map(|c| c.name.clone())
+            .filter(|n| !n.is_empty())
+    };
+    let is_me = |addr: &str| me.is_some_and(|p| same(&p.email, addr));
+    let mut out: Vec<Attendee> = Vec::new();
+    for addr in emails.iter().map(|e| e.trim()).filter(|e| e.contains('@')) {
+        if out.iter().any(|a| same(&a.address, addr)) {
+            continue;
+        }
+        out.push(match existing.iter().find(|a| same(&a.address, addr)) {
+            Some(a) => a.clone(),
+            None => Attendee {
+                address: addr.to_string(),
+                name: contact_name(addr)
+                    .or_else(|| me.filter(|_| is_me(addr)).map(|p| p.name.clone())),
+                state: if is_me(addr) {
+                    "ACCEPTED"
+                } else {
+                    "NEEDS-ACTION"
+                }
+                .into(),
+                organizer: is_me(addr),
+            },
+        });
+    }
+    if let Some(me) = me.filter(|p| !p.email.is_empty()) {
+        if !out.is_empty() && !out.iter().any(|a| a.organizer) {
+            out.push(
+                existing
+                    .iter()
+                    .find(|a| same(&a.address, &me.email))
+                    .cloned()
+                    .map(|mut a| {
+                        a.organizer = true;
+                        a
+                    })
+                    .unwrap_or_else(|| Attendee {
+                        address: me.email.clone(),
+                        name: Some(me.name.clone()).filter(|n| !n.is_empty()),
+                        state: "ACCEPTED".into(),
+                        organizer: true,
+                    }),
+            );
+        }
+    }
+    out
+}
+
+pub const KMEET_HOST: &str = "kmeet.infomaniak.com";
+
+/// Options for a new kMeet room (`POST /1/kmeet/rooms`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KmeetOptions {
+    /// Waiting room: the host lets people in.
+    pub lobby: bool,
+    pub password: bool,
+    /// Microphones muted when people join.
+    pub muted: bool,
+    /// End-to-end encryption.
+    pub e2ee: bool,
+}
+
+/// A kMeet link without the room API (no options): `https://kmeet.infomaniak.com/cal-<16 random>`.
+pub fn random_kmeet_url() -> String {
+    const ALPHABET: &[u8] = b"abcdefghijkmnpqrstuvwxyz23456789";
+    let mut bytes = [0u8; 16];
+    if getrandom::getrandom(&mut bytes).is_err() {
+        // no OS randomness: still unpredictable enough for a meeting link
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        bytes = t.to_le_bytes();
+    }
+    let slug: String = bytes
+        .iter()
+        .map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char)
+        .collect();
+    format!("https://{KMEET_HOST}/cal-{slug}")
 }
 
 #[cfg(test)]
@@ -339,5 +496,94 @@ mod tests {
         let (utc, wall) = parse_api_datetime("2026-07-01 12:00:00", "Europe/Copenhagen").unwrap();
         assert_eq!(utc.to_rfc3339(), "2026-07-01T10:00:00+00:00");
         assert_eq!(wall.to_string(), "2026-07-01 12:00:00");
+    }
+
+    fn att(address: &str, state: &str, organizer: bool) -> Attendee {
+        Attendee {
+            address: address.into(),
+            name: None,
+            state: state.into(),
+            organizer,
+        }
+    }
+
+    #[test]
+    fn attendees_keep_answers_and_get_an_organizer() {
+        let me = Profile {
+            email: "me@example.com".into(),
+            name: "Me Myself".into(),
+        };
+        let contacts = [Contact {
+            id: 7,
+            name: "Anna Jensen".into(),
+            emails: vec!["anna@example.com".into()],
+        }];
+        let existing = [att("bo@example.com", "ACCEPTED", false)];
+        let out = build_attendees(
+            &[
+                "Bo@example.com".into(),
+                "anna@example.com".into(),
+                "nope".into(),
+            ],
+            &existing,
+            &contacts,
+            Some(&me),
+        );
+        let got: Vec<(&str, Option<&str>, &str, bool)> = out
+            .iter()
+            .map(|a| {
+                (
+                    a.address.as_str(),
+                    a.name.as_deref(),
+                    a.state.as_str(),
+                    a.organizer,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("bo@example.com", None, "ACCEPTED", false),
+                (
+                    "anna@example.com",
+                    Some("Anna Jensen"),
+                    "NEEDS-ACTION",
+                    false
+                ),
+                ("me@example.com", Some("Me Myself"), "ACCEPTED", true),
+            ]
+        );
+        // nobody invited: no organizer either
+        assert!(build_attendees(&[], &existing, &contacts, Some(&me)).is_empty());
+    }
+
+    #[test]
+    fn put_keeps_attendee_keys_the_server_has() {
+        let mut ev = Event::from_api(&json!({
+            "id": 5, "calendar_id": 1, "title": "x",
+            "start": "2026-12-03T11:30:00+01:00", "end": "2026-12-03T12:30:00+01:00",
+            "timezone_start": "Europe/Copenhagen", "timezone_end": "Europe/Copenhagen",
+        }))
+        .unwrap();
+        ev.attendees = vec![att("anna@example.com", "ACCEPTED", false)];
+        let base = json!({"attendees": [{"address": "ANNA@example.com", "contactId": 7, "state": "NEEDS-ACTION"}]});
+        let body = ev.to_api(Some(&base)).unwrap();
+        assert_eq!(body["attendees"][0]["contactId"], 7);
+        assert_eq!(body["attendees"][0]["state"], "ACCEPTED");
+    }
+
+    #[test]
+    fn contacts_and_meeting_links() {
+        let c = Contact::from_api(
+            &json!({"id": 3, "name": "Bo", "emails": ["bo@x.dk", {"address": "b@y.dk"}, "nope"]}),
+        );
+        assert_eq!(c.unwrap().emails, ["bo@x.dk", "b@y.dk"]);
+        assert!(Contact::from_api(&json!({"id": 4, "name": "No mail", "emails": []})).is_none());
+        let (a, b) = (random_kmeet_url(), random_kmeet_url());
+        assert!(
+            a.starts_with("https://kmeet.infomaniak.com/cal-") && a.len() == 49,
+            "{a}"
+        );
+        assert_ne!(a, b);
     }
 }

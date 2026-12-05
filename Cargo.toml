@@ -29,6 +29,7 @@ slint-build = "1"
 open = "5"
 notify-rust = "4"
 interprocess = "2"
+getrandom = "0.2"
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 keyring = "3.6"
 secret-service = { version = "4", features = ["rt-async-io-crypto-rust"] }

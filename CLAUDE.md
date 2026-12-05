@@ -30,8 +30,11 @@ core/               calendula-core: no UI, testable headless
   src/reminders.rs  due(): which reminders to show now (default 10 min for timed, none for all-day), unit-tested
   src/recur.rs      occurrences() of a series in a date window (rrule crate), end_before() for "this and later"
   src/store.rs      SQLite (rusqlite, bundled): events as JSON + server_raw + dirty/deleted/error flags, revision;
-                    `fired` (reminders shown); a save that changes only local-only fields is not marked dirty
-  src/sync.rs       SyncEngine thread: push dirty rows, pull a window in 28-day chunks, server deletions, merge()
+                    `fired` (reminders shown); a save that changes only local-only fields is not marked dirty;
+                    `contacts`; `push_request` (send invitations / make a kMeet room) until the push
+  src/sync.rs       SyncEngine thread: push dirty rows (kMeet room via POST /1/kmeet/rooms, then PUT; a refused
+                    room falls back to a plain link), pull a window in 28-day chunks, server deletions, merge(),
+                    profile + contacts (hourly); notes for the status line
   tests/mock_sync.rs  end-to-end sync against the mock server
 app/                calendula: the Slint UI
   ui/app.slint      main window (toolbar, header + all-day row, time grid, status line, details popup)
@@ -44,7 +47,8 @@ app/                calendula: the Slint UI
   src/view.rs       View + Nav: range shown, stepping, title
   src/month.rs      month view chips per day cell, unit-tested
   src/minical.rs    mini calendar month grid with ISO week numbers, unit-tested
-  src/editor.rs     editor Form: from/to Event, validation, repeat presets, series shift; unit-tested
+  src/editor.rs     editor Form: from/to Event, validation, repeat presets, series shift, participants
+                    (suggestions, typed addresses), finish() = attendees + kMeet + PushRequest; unit-tested
   src/edit_window.rs  opens EditorWindow and moves values between it and Form
   src/account.rs    the account window: checks a token off the UI thread, saves or forgets it
   src/tray.rs       tray icon (Linux: ksni StatusNotifierItem): Open, New event, Sync now, Start at login, Quit
@@ -113,5 +117,6 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 4. Preferences.
 5. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
    the details card; Windows/macOS notifications have no buttons yet.
-6. kMeet meetings (POST /1/kmeet/rooms), attendees and invitations, contacts autocomplete.
+6. Participants: ask "tell participants?" on delete (now: always when there are some); kMeet options
+   for an existing event's room (the API has no update for rooms?).
 7. Packaging: .deb (cargo-deb), Windows installer, macOS .app (signing/notarisation).

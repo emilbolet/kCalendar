@@ -16,6 +16,13 @@
   or a custom rule ending never / on a date / after a number of times, location, notes. Opened from
   the card's Edit button, by double-click on an empty slot, the New event button or the N key.
   Editing one occurrence of a series moves the whole series by as much.
+- Meetings: "kMeet video meeting" in the editor. A new event gets a kMeet room on Infomaniak with
+  options (waiting room, password, muted microphones, end-to-end encryption); an existing one gets a
+  kMeet link. Without the kmeet scope a plain link is added and the status line says so.
+- Participants: add people by name or e-mail with suggestions from the Infomaniak address book;
+  their answers are shown. "Send invitations / updates by e-mail" (on for new events and when
+  someone is added); you are added as organizer like the web app does.
+- The editor scrolls when it is long; the buttons stay in view.
 - Runs on with its window closed, so reminders keep coming: a tray icon (Linux: KDE, Cinnamon, XFCE,
   GNOME with the AppIndicator extension) with Open, New event, Sync now, Start at login and Quit.
   Ctrl+Q quits. Starting Calendula again shows the running one. "Start at login" starts it hidden.

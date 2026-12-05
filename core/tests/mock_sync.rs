@@ -5,8 +5,8 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 
 use calendula_core::api::InfomaniakApi;
-use calendula_core::model::{Event, When};
-use calendula_core::store::Store;
+use calendula_core::model::{build_attendees, Event, KmeetOptions, When};
+use calendula_core::store::{PushRequest, Store};
 use calendula_core::sync::run_once;
 use chrono::{Duration, Utc};
 
@@ -54,7 +54,9 @@ fn pull_then_push_create_update_delete() {
 
     // pull: calendars and the demo week
     // the suggested holiday calendar answers 500 like the real one: skipped, the others sync
-    assert_eq!(run_once(&store, &api).unwrap(), ["Public holidays (CH)"]);
+    let notes = run_once(&store, &api).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains("Public holidays (CH)"), "{notes:?}");
     assert_eq!(store.calendars().unwrap().len(), 3);
     let events = store.events().unwrap();
     assert!(
@@ -175,4 +177,127 @@ fn account_check() {
     assert!(refused.contains("refused"), "{refused}");
     let offline = check_account(&InfomaniakApi::new("http://127.0.0.1:9", "x")).unwrap_err();
     assert!(offline.contains("online"), "{offline}");
+}
+
+fn meeting(title: &str) -> Event {
+    let start = Utc::now() + Duration::days(2);
+    Event {
+        server_id: None,
+        calendar_id: 101,
+        title: title.into(),
+        description: "Agenda".into(),
+        location: String::new(),
+        when: When::Timed {
+            start,
+            end: start + Duration::hours(1),
+            tz: "Europe/Copenhagen".into(),
+        },
+        rrule: None,
+        meet_url: None,
+        attendees: vec![],
+        reminder_minutes: None,
+    }
+}
+
+/// A new meeting with a kMeet room and an invited contact: the room API makes the room and the
+/// event, a PUT adds the rest and asks Infomaniak to send the invitations.
+#[test]
+fn kmeet_meeting_with_invitations() {
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let store = Store::open_in_memory().unwrap();
+    run_once(&store, &api).unwrap();
+    let me = store.profile().unwrap().expect("profile kept");
+    assert_eq!(me.email, "me@example.com");
+    let contacts = store.contacts().unwrap();
+    assert_eq!(contacts.len(), 2, "address book pulled");
+
+    let mut ev = meeting("Kickoff");
+    ev.attendees = build_attendees(&["anna@example.com".into()], &[], &contacts, Some(&me));
+    let opts = KmeetOptions {
+        lobby: true,
+        ..Default::default()
+    };
+    let id = store
+        .save_local_with(
+            None,
+            &ev,
+            &PushRequest {
+                notify: true,
+                kmeet: Some(opts),
+            },
+        )
+        .unwrap();
+    let notes = run_once(&store, &api).unwrap();
+    assert!(!notes.iter().any(|n| n.contains("kMeet")), "{notes:?}");
+    let row = store.event(id).unwrap().unwrap();
+    assert!(!row.dirty, "{:?}", row.error);
+    let url = row.event.meet_url.clone().unwrap();
+    assert!(
+        url.starts_with("https://kmeet.infomaniak.com/room-"),
+        "{url}"
+    );
+    let raw = api.event(row.event.server_id.unwrap()).unwrap();
+    assert_eq!(raw["options"]["lobby_enabled"], true, "room options sent");
+    assert_eq!(raw["notifyAttendees"], true);
+    assert_eq!(raw["description"], "Agenda", "the PUT added the rest");
+    let people: Vec<(&str, bool)> = raw["attendees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            (
+                a["address"].as_str().unwrap(),
+                a["organizer"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        people,
+        [("anna@example.com", false), ("me@example.com", true)]
+    );
+    // one event, not a second one from a create
+    let same_title = store
+        .events()
+        .unwrap()
+        .iter()
+        .filter(|e| e.event.title == "Kickoff")
+        .count();
+    assert_eq!(same_title, 1);
+}
+
+/// Without the kmeet scope the room API is refused: the event still goes up, with a plain link.
+#[test]
+fn kmeet_refused_falls_back_to_a_plain_link() {
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token-no-kmeet");
+    let store = Store::open_in_memory().unwrap();
+    let id = store
+        .save_local_with(
+            None,
+            &meeting("No scope"),
+            &PushRequest {
+                notify: false,
+                kmeet: Some(KmeetOptions::default()),
+            },
+        )
+        .unwrap();
+    let notes = run_once(&store, &api).unwrap();
+    assert!(notes.iter().any(|n| n.contains("kmeet scope")), "{notes:?}");
+    let row = store.event(id).unwrap().unwrap();
+    assert!(!row.dirty, "{:?}", row.error);
+    let url = row.event.meet_url.unwrap();
+    assert!(
+        url.starts_with("https://kmeet.infomaniak.com/cal-"),
+        "{url}"
+    );
+    let raw = api.event(row.event.server_id.unwrap()).unwrap();
+    assert_eq!(raw["meet_room_url"], url.as_str());
+    assert_eq!(raw["notifyAttendees"], false);
 }

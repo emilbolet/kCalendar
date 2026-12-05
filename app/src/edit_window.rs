@@ -4,15 +4,16 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use anyhow::Result;
-use calendula_core::model::{Calendar, Event, When};
+use calendula_core::model::{Calendar, Contact, Event, KmeetOptions, Profile, When};
 use calendula_core::reminders;
+use calendula_core::store::PushRequest;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::editor::{repeat_labels, Ends, Form, Repeat};
+use crate::editor::{guest_line, repeat_labels, suggestions, typed_addresses, Ends, Form, Repeat};
 use crate::view::{first_of_month, Nav, View};
 use crate::week::monday_of;
-use crate::{color_of, minical, week, Day, EditorWindow, MiniDay};
+use crate::{color_of, minical, week, Day, EditorWindow, Guest, MiniDay};
 
 /// What is being edited: a new event, or a stored one (through one occurrence when it repeats).
 pub struct Target {
@@ -21,9 +22,20 @@ pub struct Target {
     pub occurrence: Option<When>,
 }
 
+/// The address book and the account, for participants.
+#[derive(Default)]
+pub struct People {
+    pub contacts: Vec<Contact>,
+    pub me: Option<Profile>,
+}
+
 pub struct Editor {
     win: EditorWindow,
     target: Target,
+    people: People,
+    /// Participants' addresses as shown, and the contact suggestions shown (addresses).
+    guests: Vec<String>,
+    suggested: Vec<String>,
     /// The calendars offered, in the order of the combo box: writable ones only.
     cals: Vec<Calendar>,
     last_start: Option<NaiveDateTime>,
@@ -34,6 +46,72 @@ pub struct Editor {
 }
 
 impl Editor {
+    fn show_guests(&self) {
+        let known = self
+            .target
+            .orig
+            .as_ref()
+            .map(|o| o.attendees.as_slice())
+            .unwrap_or(&[]);
+        let rows: Vec<Guest> = self
+            .guests
+            .iter()
+            .map(|g| {
+                let (name, address, state) = guest_line(g, known, &self.people.contacts);
+                Guest {
+                    name: name.into(),
+                    address: address.into(),
+                    state: state.into(),
+                }
+            })
+            .collect();
+        self.win.set_guests(ModelRc::new(VecModel::from(rows)));
+    }
+
+    fn suggest(&mut self) {
+        let found = suggestions(
+            &self.win.get_guest_text(),
+            &self.people.contacts,
+            &self.guests,
+        );
+        self.win
+            .set_suggestions(strings(found.iter().map(|(label, _)| label.clone())));
+        self.suggested = found.into_iter().map(|(_, e)| e).collect();
+    }
+
+    fn add_guests(&mut self, addresses: Vec<String>) {
+        let mut added = false;
+        for a in addresses {
+            if !self.guests.iter().any(|g| g.eq_ignore_ascii_case(&a)) {
+                self.guests.push(a);
+                added = true;
+            }
+        }
+        if added {
+            // someone new: they probably want to hear about it
+            self.win.set_notify(true);
+            self.show_guests();
+        }
+        self.win.set_guest_text("".into());
+        self.suggest();
+    }
+
+    /// Enter or "Add": what was typed; else the only suggestion.
+    fn add_typed(&mut self) {
+        let text = self.win.get_guest_text();
+        let mut found = typed_addresses(&text, &self.people.contacts, &self.guests);
+        if found.is_empty() && self.suggested.len() == 1 {
+            found = self.suggested.clone();
+        }
+        if found.is_empty() && !text.trim().is_empty() {
+            self.win
+                .set_error("Type an e-mail address, or pick a contact from the list.".into());
+            return;
+        }
+        self.win.set_error("".into());
+        self.add_guests(found);
+    }
+
     /// The start date, time or all-day changed: move the end by as much, relabel the repeat choices.
     fn start_changed(&mut self) {
         let mut f = read_form(&self.win, &self.cals);
@@ -83,7 +161,7 @@ impl Editor {
 }
 
 /// Saves an edited event: `(local_id or None for new, event)`.
-pub type OnSave = Rc<dyn Fn(Option<i64>, &Event) -> Result<()>>;
+pub type OnSave = Rc<dyn Fn(Option<i64>, &Event, &PushRequest) -> Result<()>>;
 
 /// The one editor window there is at a time.
 #[derive(Clone, Default)]
@@ -136,6 +214,15 @@ fn read_form(win: &EditorWindow, cals: &[Calendar]) -> Form {
         },
         location: win.get_location().into(),
         notes: win.get_notes().into(),
+        guests: vec![], // kept by the Editor
+        kmeet: win.get_kmeet(),
+        kmeet_options: KmeetOptions {
+            lobby: win.get_k_lobby(),
+            password: win.get_k_password(),
+            muted: win.get_k_muted(),
+            e2ee: win.get_k_e2ee(),
+        },
+        notify: win.get_notify(),
         reminder: reminder_value(win.get_reminder_index(), &win.get_reminder_options()),
     }
 }
@@ -188,6 +275,12 @@ fn write_form(win: &EditorWindow, f: &Form, cals: &[Calendar]) {
     win.set_count(count);
     win.set_location(f.location.clone().into());
     win.set_notes(f.notes.clone().into());
+    win.set_kmeet(f.kmeet);
+    win.set_notify(f.notify);
+    win.set_k_lobby(f.kmeet_options.lobby);
+    win.set_k_password(f.kmeet_options.password);
+    win.set_k_muted(f.kmeet_options.muted);
+    win.set_k_e2ee(f.kmeet_options.e2ee);
     // the choices, plus the event's own value when it is not one of them
     let mut values: Vec<Option<i32>> = reminders::CHOICES.iter().map(|(v, _)| *v).collect();
     if !values.contains(&f.reminder) {
@@ -209,6 +302,7 @@ impl Slot {
         form: Form,
         target: Target,
         cals: Vec<Calendar>,
+        people: People,
         on_save: OnSave,
     ) -> Result<()> {
         if let Some(old) = self.0.borrow_mut().take() {
@@ -225,6 +319,14 @@ impl Slot {
             .into(),
         );
         write_form(&win, &form, &cals);
+        win.set_meet_url(
+            target
+                .orig
+                .as_ref()
+                .and_then(|o| o.meet_url.clone())
+                .unwrap_or_default()
+                .into(),
+        );
         win.on_format_day(|d| date(&d).format("%a %-d %b %Y").to_string().into());
 
         let slot = self.clone();
@@ -274,18 +376,63 @@ impl Slot {
         });
 
         let slot = self.clone();
+        win.on_guest_edited(move || {
+            if let Some(ed) = slot.0.borrow_mut().as_mut() {
+                ed.suggest();
+            }
+        });
+        let slot = self.clone();
+        win.on_guest_add(move || {
+            if let Some(ed) = slot.0.borrow_mut().as_mut() {
+                ed.add_typed();
+            }
+        });
+        let slot = self.clone();
+        win.on_guest_picked(move |i| {
+            if let Some(ed) = slot.0.borrow_mut().as_mut() {
+                if let Some(a) = ed.suggested.get(i as usize).cloned() {
+                    ed.add_guests(vec![a]);
+                }
+            }
+        });
+        let slot = self.clone();
+        win.on_guest_removed(move |i| {
+            if let Some(ed) = slot.0.borrow_mut().as_mut() {
+                if (i as usize) < ed.guests.len() {
+                    ed.guests.remove(i as usize);
+                    ed.show_guests();
+                    ed.suggest();
+                }
+            }
+        });
+
+        let slot = self.clone();
         win.on_save(move || {
             let mut guard = slot.0.borrow_mut();
             let Some(ed) = guard.as_mut() else { return };
-            let f = read_form(&ed.win, &ed.cals);
+            // a typed address not added yet counts
+            if !ed.win.get_guest_text().trim().is_empty() {
+                ed.add_typed();
+                if !ed.win.get_error().is_empty() {
+                    return;
+                }
+            }
+            let mut f = read_form(&ed.win, &ed.cals);
+            f.guests = ed.guests.clone();
             let t = &ed.target;
             let result = f
                 .to_event(t.orig.as_ref(), t.occurrence.as_ref(), &Local)
                 .and_then(|ev| {
-                    if t.orig.as_ref() == Some(&ev) {
+                    let (ev, req) = f.finish(
+                        ev,
+                        t.orig.as_ref(),
+                        &ed.people.contacts,
+                        ed.people.me.as_ref(),
+                    );
+                    if t.orig.as_ref() == Some(&ev) && req == PushRequest::default() {
                         return Ok(()); // nothing changed
                     }
-                    on_save(t.id, &ev).map_err(|e| format!("Could not save: {e:#}"))
+                    on_save(t.id, &ev, &req).map_err(|e| format!("Could not save: {e:#}"))
                 });
             match result {
                 Ok(()) => close(guard.take().expect("checked above")),
@@ -302,15 +449,21 @@ impl Slot {
 
         win.show()?;
         let last_start = form.start_point();
-        *self.0.borrow_mut() = Some(Editor {
+        let guests = form.guests.clone();
+        let editor = Editor {
             win,
             target,
+            people,
+            guests,
+            suggested: vec![],
             cals,
             last_start,
             last_all_day: form.all_day,
             picker_month: form.start_date,
             picker_date: form.start_date,
-        });
+        };
+        editor.show_guests();
+        *self.0.borrow_mut() = Some(editor);
         Ok(())
     }
 }

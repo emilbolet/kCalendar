@@ -1,7 +1,11 @@
 //! The event editor's logic without Slint types: filling the form from an event, reading it back
 //! into one, validation and the repeat presets. Times in the form are local wall clock.
 
-use calendula_core::model::{local_timezone, Event, When};
+use calendula_core::model::{
+    build_attendees, local_timezone, random_kmeet_url, Attendee, Contact, Event, KmeetOptions,
+    Profile, When,
+};
+use calendula_core::store::PushRequest;
 use chrono::{
     DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc,
 };
@@ -73,6 +77,14 @@ pub struct Form {
     pub notes: String,
     /// Local only (see `calendula_core::reminders`): `None` is the default.
     pub reminder: Option<i32>,
+    /// Participants' addresses, in the order shown (the organizer too, when there is one).
+    pub guests: Vec<String>,
+    /// A kMeet meeting: the link stays, or one is made (a room for a new event, else a plain link).
+    pub kmeet: bool,
+    /// For a new room.
+    pub kmeet_options: KmeetOptions,
+    /// Send invitations / updates by e-mail.
+    pub notify: bool,
 }
 
 pub fn fmt_time(t: NaiveTime) -> String {
@@ -207,6 +219,10 @@ impl Form {
             location: String::new(),
             notes: String::new(),
             reminder: None,
+            guests: vec![],
+            kmeet: false,
+            kmeet_options: KmeetOptions::default(),
+            notify: true,
         }
     }
 
@@ -247,6 +263,10 @@ impl Form {
             location: ev.location.clone(),
             notes: ev.description.clone(),
             reminder: ev.reminder_minutes,
+            guests: ev.attendees.iter().map(|a| a.address.clone()).collect(),
+            kmeet: ev.meet_url.is_some(),
+            kmeet_options: KmeetOptions::default(),
+            notify: false,
         }
     }
 
@@ -365,6 +385,132 @@ impl Form {
             None => (!base.is_empty()).then(|| join_rule(&base, &self.ends)),
         };
         Ok(ev)
+    }
+}
+
+impl Form {
+    /// Participants and meeting link of `ev` (made by `to_event`) as the form says, and what the
+    /// push should also do. `orig` is the event as it was (`None` for a new one).
+    pub fn finish(
+        &self,
+        mut ev: Event,
+        orig: Option<&Event>,
+        contacts: &[Contact],
+        me: Option<&Profile>,
+    ) -> (Event, PushRequest) {
+        let before: &[Attendee] = orig.map(|o| o.attendees.as_slice()).unwrap_or(&[]);
+        ev.attendees = build_attendees(&self.guests, before, contacts, me);
+        let mut req = PushRequest::default();
+        if !self.kmeet {
+            ev.meet_url = None;
+        } else if ev.meet_url.is_none() {
+            if orig.is_none() {
+                // the room (with its options) is made by the push
+                req.kmeet = Some(self.kmeet_options);
+            } else {
+                ev.meet_url = Some(random_kmeet_url());
+            }
+        }
+        req.notify = self.notify && !ev.attendees.is_empty();
+        (ev, req)
+    }
+}
+
+/// How many contact suggestions are shown under the participant field.
+pub const MAX_SUGGESTIONS: usize = 6;
+
+/// "Anna Jensen <anna@example.com>", or the address alone.
+pub fn contact_label(name: &str, email: &str) -> String {
+    if name.trim().is_empty() {
+        email.to_string()
+    } else {
+        format!("{} <{email}>", name.trim())
+    }
+}
+
+/// Contacts whose name or address contains `query` (case ignored), as (label, address); not the
+/// ones in `taken`. Names starting with the query come first.
+pub fn suggestions(query: &str, contacts: &[Contact], taken: &[String]) -> Vec<(String, String)> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return vec![];
+    }
+    let mut out: Vec<(bool, String, String)> = Vec::new();
+    for c in contacts {
+        for e in &c.emails {
+            if taken.iter().any(|t| t.eq_ignore_ascii_case(e)) {
+                continue;
+            }
+            let name = c.name.to_lowercase();
+            if name.contains(&q) || e.to_lowercase().contains(&q) {
+                let first = name.starts_with(&q) || e.to_lowercase().starts_with(&q);
+                out.push((!first, contact_label(&c.name, e), e.clone()));
+            }
+        }
+    }
+    out.sort_by_key(|(later, _, _)| *later);
+    out.into_iter()
+        .take(MAX_SUGGESTIONS)
+        .map(|(_, l, e)| (l, e))
+        .collect()
+}
+
+/// The addresses in what was typed: "a@x.dk, b@y.dk", "Anna <anna@x.dk>"; a name or part of one
+/// that matches exactly one contact gives that contact's address.
+pub fn typed_addresses(text: &str, contacts: &[Contact], taken: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in text.split([',', ';', '\n']) {
+        let part = part.trim();
+        let inner = match (part.find('<'), part.rfind('>')) {
+            (Some(a), Some(b)) if a < b => &part[a + 1..b],
+            _ => part,
+        };
+        let words: Vec<&str> = inner
+            .split_whitespace()
+            .filter(|w| w.contains('@'))
+            .collect();
+        if !words.is_empty() {
+            out.extend(
+                words
+                    .iter()
+                    .map(|w| w.trim_matches(['<', '>', '"']).to_string()),
+            );
+        } else if !part.is_empty() {
+            if let [(_, e)] = suggestions(part, contacts, taken).as_slice() {
+                out.push(e.clone());
+            }
+        }
+    }
+    out
+}
+
+/// A participant line: name (or address), the address when there is a name, and the answer.
+pub fn guest_line(
+    address: &str,
+    known: &[Attendee],
+    contacts: &[Contact],
+) -> (String, String, String) {
+    let found = known
+        .iter()
+        .find(|a| a.address.eq_ignore_ascii_case(address));
+    let name = found
+        .and_then(|a| a.name.clone())
+        .filter(|n| !n.trim().is_empty())
+        .or_else(|| {
+            contacts
+                .iter()
+                .find(|c| c.emails.iter().any(|e| e.eq_ignore_ascii_case(address)))
+                .map(|c| c.name.clone())
+                .filter(|n| !n.is_empty())
+        });
+    let state = match found {
+        Some(a) if a.organizer => "organizer".to_string(),
+        Some(a) => crate::details::state_label(&a.state).1.to_string(),
+        None => "new".to_string(),
+    };
+    match name {
+        Some(n) => (n, address.to_string(), state),
+        None => (address.to_string(), String::new(), state),
     }
 }
 
@@ -652,6 +798,122 @@ mod tests {
         assert_eq!(
             slot_start(d(11, 30), 2, 14.7),
             d(12, 2).and_hms_opt(14, 30, 0).unwrap()
+        );
+    }
+
+    fn contacts() -> Vec<Contact> {
+        vec![
+            Contact {
+                id: 7,
+                name: "Anna Jensen".into(),
+                emails: vec!["anna@example.com".into()],
+            },
+            Contact {
+                id: 8,
+                name: "Bo Larsen".into(),
+                emails: vec!["bo@example.com".into(), "bo@work.dk".into()],
+            },
+        ]
+    }
+
+    #[test]
+    fn contact_suggestions() {
+        let c = contacts();
+        let labels = |q: &str, taken: &[String]| -> Vec<String> {
+            suggestions(q, &c, taken)
+                .into_iter()
+                .map(|(l, _)| l)
+                .collect()
+        };
+        assert_eq!(labels("ann", &[]), ["Anna Jensen <anna@example.com>"]);
+        // "bo" starts Bo's name: before Anna, whose address does not contain it
+        assert_eq!(
+            labels("bo", &[]),
+            ["Bo Larsen <bo@example.com>", "Bo Larsen <bo@work.dk>"]
+        );
+        assert_eq!(
+            labels("bo", &["bo@example.com".into()]),
+            ["Bo Larsen <bo@work.dk>"]
+        );
+        assert!(labels(" ", &[]).is_empty());
+    }
+
+    #[test]
+    fn typed_participants() {
+        let c = contacts();
+        assert_eq!(
+            typed_addresses("x@y.dk; Anna Jensen <anna@example.com>", &c, &[]),
+            ["x@y.dk", "anna@example.com"]
+        );
+        // one contact matches: that one; two match: nothing (pick from the list)
+        assert_eq!(typed_addresses("anna", &c, &[]), ["anna@example.com"]);
+        assert!(typed_addresses("bo", &c, &[]).is_empty());
+        assert!(typed_addresses("nobody", &c, &[]).is_empty());
+    }
+
+    #[test]
+    fn finish_adds_people_and_meetings() {
+        let me = Profile {
+            email: "me@example.com".into(),
+            name: "Me".into(),
+        };
+        let start = NaiveDate::from_ymd_opt(2026, 12, 7)
+            .unwrap()
+            .and_hms_opt(10, 0, 0)
+            .unwrap();
+        let mut f = Form::new_at(start, 1);
+        f.guests = vec!["anna@example.com".into()];
+        f.kmeet = true;
+        f.kmeet_options.lobby = true;
+        let ev = f.to_event(None, None, &Utc).unwrap();
+        let (ev, req) = f.finish(ev, None, &contacts(), Some(&me));
+        assert_eq!(ev.attendees.len(), 2, "guest and organizer");
+        assert_eq!(ev.meet_url, None, "the push makes the room");
+        assert!(req.notify);
+        assert!(req.kmeet.is_some_and(|k| k.lobby));
+
+        // an existing event without a link gets a plain one; unticking removes it
+        let orig = ev.clone();
+        let mut f = Form::from_event(&orig, None, &Utc);
+        f.kmeet = true;
+        let edited = f.to_event(Some(&orig), None, &Utc).unwrap();
+        let (with_link, req) = f.finish(edited, Some(&orig), &[], Some(&me));
+        assert!(with_link
+            .meet_url
+            .as_deref()
+            .is_some_and(|u| u.contains("/cal-")));
+        assert_eq!(req, PushRequest::default(), "no e-mail unless asked");
+        f.kmeet = false;
+        let edited = f.to_event(Some(&with_link), None, &Utc).unwrap();
+        assert_eq!(
+            f.finish(edited, Some(&with_link), &[], None).0.meet_url,
+            None
+        );
+    }
+
+    #[test]
+    fn guest_lines() {
+        let known = [Attendee {
+            address: "me@example.com".into(),
+            name: Some("Me".into()),
+            state: "ACCEPTED".into(),
+            organizer: true,
+        }];
+        assert_eq!(
+            guest_line("me@example.com", &known, &[]),
+            ("Me".into(), "me@example.com".into(), "organizer".into())
+        );
+        assert_eq!(
+            guest_line("anna@example.com", &known, &contacts()),
+            (
+                "Anna Jensen".into(),
+                "anna@example.com".into(),
+                "new".into()
+            )
+        );
+        assert_eq!(
+            guest_line("x@y.dk", &known, &[]),
+            ("x@y.dk".into(), String::new(), "new".into())
         );
     }
 }
