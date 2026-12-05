@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use calendula_core::model::{Calendar, When};
+use calendula_core::recur;
 use calendula_core::store::StoredEvent;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
 
@@ -68,8 +69,8 @@ fn hours(t: NaiveDateTime, day: NaiveDate) -> f32 {
     (t - day.and_hms_opt(0, 0, 0).unwrap()).num_minutes() as f32 / 60.0
 }
 
-/// Lays out one week (`ndays` from `first`). Recurring events show only at their first occurrence
-/// until recurrence expansion is implemented.
+/// Lays out one week (`ndays` from `first`), in local time. A recurring event gets a box for each of
+/// its occurrences in the week.
 pub fn layout(
     events: &[StoredEvent],
     cals: &[Calendar],
@@ -99,47 +100,49 @@ pub fn layout(
         if ev.is_recurring() {
             title.push_str(" ⟳");
         }
-        match &ev.when {
-            When::Timed { start, end, .. } => {
-                let s = start.with_timezone(&Local).naive_local();
-                let e = end.with_timezone(&Local).naive_local();
-                let mut sub = format!("{} – {}", s.format("%H:%M"), e.format("%H:%M"));
-                if !ev.location.is_empty() {
-                    sub.push_str(" · ");
-                    sub.push_str(&ev.location);
-                }
-                for i in 0..ndays {
-                    let day = first + Duration::days(i as i64);
-                    let d0 = day.and_hms_opt(0, 0, 0).unwrap();
-                    let d1 = d0 + Duration::days(1);
-                    let (a, b) = (s.max(d0), e.min(d1));
-                    if a < b || (s == e && s >= d0 && s < d1) {
-                        timed.push(TimedBox {
-                            local_id: row.local_id,
-                            day: i,
-                            start_h: hours(a, day),
-                            end_h: hours(b, day).max(hours(a, day) + 0.25),
-                            lane: 0,
-                            lanes: 1,
-                            title: title.clone(),
-                            subtitle: sub.clone(),
-                            color,
-                            dirty: row.dirty,
-                        });
+        for when in recur::occurrences(ev, first, last, &Local) {
+            match &when {
+                When::Timed { start, end, .. } => {
+                    let s = start.with_timezone(&Local).naive_local();
+                    let e = end.with_timezone(&Local).naive_local();
+                    let mut sub = format!("{} – {}", s.format("%H:%M"), e.format("%H:%M"));
+                    if !ev.location.is_empty() {
+                        sub.push_str(" · ");
+                        sub.push_str(&ev.location);
+                    }
+                    for i in 0..ndays {
+                        let day = first + Duration::days(i as i64);
+                        let d0 = day.and_hms_opt(0, 0, 0).unwrap();
+                        let d1 = d0 + Duration::days(1);
+                        let (a, b) = (s.max(d0), e.min(d1));
+                        if a < b || (s == e && s >= d0 && s < d1) {
+                            timed.push(TimedBox {
+                                local_id: row.local_id,
+                                day: i,
+                                start_h: hours(a, day),
+                                end_h: hours(b, day).max(hours(a, day) + 0.25),
+                                lane: 0,
+                                lanes: 1,
+                                title: title.clone(),
+                                subtitle: sub.clone(),
+                                color,
+                                dirty: row.dirty,
+                            });
+                        }
                     }
                 }
-            }
-            When::AllDay { start, end } => {
-                let (a, b) = ((*start).max(first), (*end).min(last));
-                if a < b {
-                    allday.push(AllDayBox {
-                        local_id: row.local_id,
-                        first_day: (a - first).num_days() as usize,
-                        span: (b - a).num_days() as usize,
-                        row: 0,
-                        title: title.clone(),
-                        color,
-                    });
+                When::AllDay { start, end } => {
+                    let (a, b) = ((*start).max(first), (*end).min(last));
+                    if a < b {
+                        allday.push(AllDayBox {
+                            local_id: row.local_id,
+                            first_day: (a - first).num_days() as usize,
+                            span: (b - a).num_days() as usize,
+                            row: 0,
+                            title: title.clone(),
+                            color,
+                        });
+                    }
                 }
             }
         }
@@ -264,6 +267,27 @@ mod tests {
         assert_eq!((by_id(3).lane, by_id(3).lanes), (0, 1));
         assert_eq!(by_id(1).day, 1);
         assert_eq!(by_id(1).start_h, 13.0);
+    }
+
+    #[test]
+    fn recurring_event_gets_a_box_per_occurrence() {
+        let mut ev = timed(7, 1, 9, 0, 9, 15); // Tuesday 1 December
+        ev.event.rrule = Some("FREQ=DAILY;COUNT=10".into());
+        let (boxes, _) = layout(&[ev], &[], monday(), 7);
+        let days: Vec<usize> = boxes.iter().map(|b| b.day).collect();
+        assert_eq!(days, [1, 2, 3, 4, 5, 6]);
+        assert!(boxes.iter().all(|b| b.local_id == 7 && b.start_h == 9.0));
+        // the next week has the remaining 4
+        let (boxes, _) = layout(
+            &[timed(7, 1, 9, 0, 9, 15)].map(|mut e| {
+                e.event.rrule = Some("FREQ=DAILY;COUNT=10".into());
+                e
+            }),
+            &[],
+            monday() + Duration::days(7),
+            7,
+        );
+        assert_eq!(boxes.len(), 4);
     }
 
     #[test]

@@ -89,6 +89,8 @@ A room can also be just a URL: `https://kmeet.infomaniak.com/<unique-id>` (no AP
 - Whether the list endpoint expands recurring events (same `id` repeated) or returns the master once.
   Both are handled: recurring items are re-fetched with GET for the master.
 - How single-occurrence exceptions / EXDATE are represented. Likely `recurrence_exceptions[]`,
-  `recurrence_id` / `parent_id` / `specific_oc` (fields exist, all empty in the probe). The code reads
-  `exdates`, which the API does not seem to have.
+  `recurrence_id` / `parent_id` / `specific_oc` (fields exist, all empty in the probe). Not handled yet:
+  every occurrence the rule yields is shown.
+- UNTIL: written as `UNTIL=YYYYMMDDT235959Z` (the day before the cut), as the Python app did against
+  the real API. Read leniently: a bare date or a wall clock without `Z` is normalised to UTC.
 - `alarms` format (`[]` in the probe; preserved as-is, not interpreted).

@@ -25,6 +25,7 @@ core/               calendula-core: no UI, testable headless
   src/config.rs     paths (CALENDULA_DATA_DIR), API base (CALENDULA_API_BASE), token (CALENDULA_TOKEN)
   src/api.rs        InfomaniakApi (ureq, blocking). ApiError: Network (offline/5xx/429), Auth (401/403), NotFound, Api
   src/model.rs      Calendar, Event, When (Timed/AllDay), from_api / to_api
+  src/recur.rs      occurrences() of a series in a date window (rrule crate), end_before() for "this and later"
   src/store.rs      SQLite (rusqlite, bundled): events as JSON + server_raw + dirty/deleted/error flags, revision
   src/sync.rs       SyncEngine thread: push dirty rows, pull a window in 28-day chunks, server deletions, merge()
   tests/mock_sync.rs  end-to-end sync against the mock server
@@ -52,7 +53,8 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
   with offset. The UI works in local naive time.
 - **Preserve unknown server data:** PUT bodies start from the fresh server copy (`to_api(Some(fresh))`),
   so alarms, attachments, colour, bookable_resource_id survive.
-- **Recurring events:** one row per series; occurrences are expanded locally (not done yet).
+- **Recurring events:** one row per series; `recur::occurrences` expands them locally, timed ones in the
+  event's own zone (wall clock survives DST). Exceptions (EXDATE / edited occurrences) are not handled yet.
 - **Read-only calendars** (`permission` not owner/write): never push to them.
 - Slint: keep pixel maths in `.slint`, logic and layout decisions in Rust (`week.rs`), tested.
 - Colours come from Slint's `Palette`, so light and dark both work. Check both.
@@ -77,7 +79,8 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 
 ## Not done yet (roadmap, roughly in order)
 
-1. Recurrence expansion (`rrule` crate) and "this and later" via UNTIL.
+1. Recurrence: single-occurrence exceptions (find out the API format first), and the UI for "this and later"
+   (`recur::end_before` exists) once there is a popover.
 2. Event details popover, editor dialog, create by double-click, drag to move/resize.
 3. Day / work week / month views, mini calendar, calendar visibility toggles.
 4. Token storage in the OS keyring (`keyring` crate) + account dialog; preferences.

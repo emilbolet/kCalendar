@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::api::{ApiError, InfomaniakApi};
 use crate::model::{local_timezone, Event, When};
+use crate::recur;
 use crate::store::{Store, StoredEvent};
 
 /// The API refuses long ranges (31 days worked, 92 did not), so the window is fetched in chunks.
@@ -260,9 +261,28 @@ fn pull(store: &Store, api: &InfomaniakApi) -> Result<()> {
         // gone from the server: clean rows inside the window that the server no longer lists
         for row in store.synced_events(cal.id)? {
             let sid = row.event.server_id.unwrap_or_default();
-            let d = start_date(&row.event);
-            if !row.dirty && !seen.contains(&sid) && d >= first && d < last {
-                store.forget(row.local_id)?;
+            if row.dirty || seen.contains(&sid) {
+                continue;
+            }
+            if !row.event.is_recurring() {
+                let d = start_date(&row.event);
+                if d >= first && d < last {
+                    store.forget(row.local_id)?;
+                }
+                continue;
+            }
+            // A series can start long before the window. Unlisted while it still has occurrences in
+            // the window: deleted, or changed elsewhere (e.g. ended earlier). Ask to tell which.
+            if recur::occurrences(&row.event, first, last, &Local).is_empty() {
+                continue;
+            }
+            match api.event(sid) {
+                Err(ApiError::NotFound) => store.forget(row.local_id)?,
+                Ok(full) => match Event::from_api(&full) {
+                    Ok(ev) => store.apply_server(&ev, &full)?,
+                    Err(e) => log::warn!("skipping event {sid}: {e:#}"),
+                },
+                Err(e) => return Err(e.into()),
             }
         }
     }

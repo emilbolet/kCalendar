@@ -23,6 +23,7 @@ directories = "5"
 iana-time-zone = "0.1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 ureq = { version = "2", features = ["json"] }
+rrule = "0.14"
 slint = "1"
 slint-build = "1"
 

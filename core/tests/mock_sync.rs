@@ -114,3 +114,46 @@ fn pull_then_push_create_update_delete() {
     run_once(&store, &api).unwrap();
     assert!(store.by_server_id(sid).unwrap().is_none());
 }
+
+/// A series that began long before the sync window still has occurrences in it. When it is deleted on
+/// the server (say in the web app), the next pull must drop it here too.
+#[test]
+fn old_series_deleted_on_server_goes_away() {
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let store = Store::open_in_memory().unwrap();
+
+    let start = Utc::now() - Duration::days(365);
+    let series = Event {
+        server_id: None,
+        calendar_id: 101,
+        title: "Old weekly".into(),
+        description: String::new(),
+        location: String::new(),
+        when: When::Timed {
+            start,
+            end: start + Duration::hours(1),
+            tz: "Europe/Copenhagen".into(),
+        },
+        rrule: Some("FREQ=WEEKLY".into()),
+        meet_url: None,
+        attendees: vec![],
+        reminder_minutes: None,
+    };
+    let sid = api.create_event(&series.to_api(None).unwrap()).unwrap();
+    run_once(&store, &api).unwrap();
+    assert!(
+        store.by_server_id(sid).unwrap().is_some(),
+        "pulled through its occurrences in the window"
+    );
+
+    api.delete_event(sid, 101, false).unwrap();
+    run_once(&store, &api).unwrap();
+    assert!(
+        store.by_server_id(sid).unwrap().is_none(),
+        "deleted on the server, so gone here"
+    );
+}

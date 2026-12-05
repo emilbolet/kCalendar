@@ -19,3 +19,4 @@ directories.workspace = true
 iana-time-zone.workspace = true
 rusqlite.workspace = true
 ureq.workspace = true
+rrule.workspace = true
