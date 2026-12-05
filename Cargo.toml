@@ -10,7 +10,7 @@ authors = ["Emil Bolet"]
 rust-version = "1.82"
 
 [workspace.dependencies]
-calendula-core = { path = "core" }
+kcalendar-core = { path = "core" }
 anyhow = "1"
 thiserror = "2"
 log = "0.4"

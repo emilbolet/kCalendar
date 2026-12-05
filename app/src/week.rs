@@ -2,10 +2,10 @@
 
 use std::collections::HashMap;
 
-use calendula_core::model::{Calendar, When};
-use calendula_core::recur;
-use calendula_core::store::StoredEvent;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
+use kcalendar_core::model::{Calendar, When};
+use kcalendar_core::recur;
+use kcalendar_core::store::StoredEvent;
 
 pub const FALLBACK_COLOR: (u8, u8, u8) = (0x35, 0x84, 0xe4);
 
@@ -210,8 +210,8 @@ fn assign_rows(boxes: &mut [AllDayBox]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use calendula_core::model::Event;
     use chrono::TimeZone;
+    use kcalendar_core::model::Event;
 
     fn timed(local_id: i64, day: u32, h0: u32, m0: u32, h1: u32, m1: u32) -> StoredEvent {
         let at = |h, m| {

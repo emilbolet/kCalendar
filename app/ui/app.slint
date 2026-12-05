@@ -1,4 +1,4 @@
-// Calendula main window: toolbar with view switch, mini calendar sidebar, the active view (time grid
+// kCalendar main window: toolbar with view switch, mini calendar sidebar, the active view (time grid
 // for day / work week / week, or month), the details card and the status line.
 
 import { Button, Palette } from "std-widgets.slint";
@@ -18,8 +18,8 @@ component ViewButton inherits Button {
 }
 
 export component AppWindow inherits Window {
-    title: "Calendula";
-    icon: @image-url("calendula.svg");
+    title: "kCalendar";
+    icon: @image-url("kcalendar.svg");
     preferred-width: 1200px;
     preferred-height: 800px;
     min-width: 640px;
@@ -27,7 +27,7 @@ export component AppWindow inherits Window {
 
     in property <string> range-title;
     in property <string> status;
-    // shown in a bar under the toolbar when Calendula is not connected (or the token was refused)
+    // shown in a bar under the toolbar when kCalendar is not connected (or the token was refused)
     in property <string> banner;
     callback account();
     // 0 day, 1 work week, 2 week, 3 month

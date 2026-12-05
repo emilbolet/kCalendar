@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use calendula_core::api::{check_account, InfomaniakApi, TOKEN_SCOPES};
-use calendula_core::secrets::{Saved, Secrets};
+use kcalendar_core::api::{check_account, InfomaniakApi, TOKEN_SCOPES};
+use kcalendar_core::secrets::{Saved, Secrets};
 use slint::ComponentHandle;
 
 use crate::AccountWindow;

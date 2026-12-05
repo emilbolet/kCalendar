@@ -19,18 +19,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::Result;
-use calendula_core::api::InfomaniakApi;
-use calendula_core::model::Calendar;
-use calendula_core::model::When;
-use calendula_core::recur;
-use calendula_core::reminders;
-use calendula_core::secrets::Secrets;
-use calendula_core::store::{Store, StoredEvent};
-use calendula_core::sync::{SyncEngine, SyncStatus};
-use calendula_core::{config, APP_NAME, VERSION};
 use chrono::{Datelike, Duration, Local, Months, NaiveDate, NaiveDateTime, Timelike};
 use edit_window::{OnSave, People, Target};
 use editor::Form;
+use kcalendar_core::api::InfomaniakApi;
+use kcalendar_core::model::Calendar;
+use kcalendar_core::model::When;
+use kcalendar_core::recur;
+use kcalendar_core::reminders;
+use kcalendar_core::secrets::Secrets;
+use kcalendar_core::store::{Store, StoredEvent};
+use kcalendar_core::sync::{SyncEngine, SyncStatus};
+use kcalendar_core::{config, APP_NAME, VERSION};
 use slint::{Color, ModelRc, SharedString, VecModel};
 use view::{first_of_month, Nav, View};
 use week::monday_of;
@@ -264,7 +264,7 @@ fn status_text(s: &SyncStatus) -> String {
 }
 
 const NOT_CONNECTED: &str =
-    "Calendula is not connected to your Infomaniak account yet. Connect it with an API token.";
+    "kCalendar is not connected to your Infomaniak account yet. Connect it with an API token.";
 const REFUSED: &str =
     "Infomaniak refused the API token. It may have expired or lack a scope: connect with a new one.";
 
@@ -304,7 +304,7 @@ fn main() -> Result<()> {
     let background = std::env::args().any(|a| a == autostart::BACKGROUND_ARG);
 
     let paths = config::Paths::new()?;
-    // one Calendula per data folder: a second start shows the first one's window and ends
+    // one kCalendar per data folder: a second start shows the first one's window and ends
     let Some(first) = instance::claim(&paths.data) else {
         return Ok(());
     };
@@ -673,7 +673,7 @@ fn main() -> Result<()> {
         move || check(),
     );
 
-    // Tray, later starts and closing the window. Calendula runs on with its window closed (for
+    // Tray, later starts and closing the window. kCalendar runs on with its window closed (for
     // reminders) where it can be found again: a tray icon, or on Linux by starting it again.
     let tray = tray::start(ui.as_weak(), tray_icon());
     let keep_running = tray.is_some() || cfg!(all(unix, not(target_os = "macos")));
@@ -731,7 +731,7 @@ fn bring_up(ui: &AppWindow) {
 
 /// The app icon in pixels for the tray, from the same SVG as the window icon.
 fn tray_icon() -> Option<tray::Icon> {
-    let img = slint::Image::load_from_svg_data(include_bytes!("../ui/calendula.svg")).ok()?;
+    let img = slint::Image::load_from_svg_data(include_bytes!("../ui/kcalendar.svg")).ok()?;
     let Some(px) = img.to_rgba8() else {
         log::debug!("the app icon has no pixels for the tray");
         return None;

@@ -2,10 +2,10 @@
 
 use std::collections::HashMap;
 
-use calendula_core::model::{Calendar, When};
-use calendula_core::recur;
-use calendula_core::store::StoredEvent;
 use chrono::{Duration, Local, NaiveDate, NaiveTime};
+use kcalendar_core::model::{Calendar, When};
+use kcalendar_core::recur;
+use kcalendar_core::store::StoredEvent;
 
 use crate::week::{parse_color, FALLBACK_COLOR};
 
@@ -120,8 +120,8 @@ pub fn layout(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use calendula_core::model::Event;
     use chrono::TimeZone;
+    use kcalendar_core::model::Event;
 
     fn row(local_id: i64, when: When, rrule: Option<&str>) -> StoredEvent {
         StoredEvent {

@@ -2,6 +2,8 @@
 
 ## Unreleased (0.2.0)
 
+- Named kCalendar (it was a rewrite of Calendula). Unofficial: not made by Infomaniak. Its own data
+  folder (`kcalendar`) and keyring entry: connect once with your token.
 - New start in Rust with a Slint UI, for Linux, Windows and macOS.
 - Week view with all-day row, overlapping events side by side, now line.
 - Two-way sync with Infomaniak (pull in 28-day chunks, push create/update/delete, field-wise merge,
@@ -25,19 +27,19 @@
 - The editor scrolls when it is long; the buttons stay in view.
 - Runs on with its window closed, so reminders keep coming: a tray icon (Linux: KDE, Cinnamon, XFCE,
   GNOME with the AppIndicator extension) with Open, New event, Sync now, Start at login and Quit.
-  Ctrl+Q quits. Starting Calendula again shows the running one. "Start at login" starts it hidden.
+  Ctrl+Q quits. Starting kCalendar again shows the running one. "Start at login" starts it hidden.
   Windows and macOS have no tray icon yet: there closing the window still quits.
 - Reminders: a desktop notification before an event (default 10 minutes before timed events, none
   for all-day ones; per event in the editor: none, at the start, 5 minutes to 1 day before). Kept on
   this computer only, never synced; each shows once, also after a restart. On Linux it has a
-  "Join kMeet" button and a click opens the event's day. Reminders run while Calendula is open.
+  "Join kMeet" button and a click opens the event's day. Reminders run while kCalendar is open.
 - A read-only calendar that Infomaniak cannot list (the suggested public-holiday calendar answers
   HTTP 500) no longer stops the sync of the others; the status line names it.
 - "Connect Infomaniak" window: how to make a token, paste it, checked against the API before it is
   saved. The token is kept in the system keyring (Secret Service / Keychain / Credential Manager),
   the same entry as the Python version, or a private file without a keyring. A bar under the toolbar
-  says when Calendula is not connected or the token was refused; "Account…" in the status line opens
-  the window, which can also forget the token. CALENDULA_TOKEN still overrides it.
+  says when kCalendar is not connected or the token was refused; "Account…" in the status line opens
+  the window, which can also forget the token. KCALENDAR_TOKEN still overrides it.
 - Day, work week, week and month views (toolbar or D / X / W / M). The month shows six weeks with
   all-day bars and timed events as dot, time and title, "+n more" when a day is full; a day number
   opens that day. Mini calendar sidebar with week numbers (hidden in narrow windows); the editor's

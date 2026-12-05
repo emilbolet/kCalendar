@@ -1,4 +1,4 @@
-//! The tray icon, so Calendula can run on with its window closed (for reminders).
+//! The tray icon, so kCalendar can run on with its window closed (for reminders).
 //!
 //! Linux / BSD: a StatusNotifierItem over D-Bus (ksni), shown by KDE, Cinnamon, XFCE, and GNOME with
 //! the AppIndicator extension. Windows / macOS: not yet (see CLAUDE.md roadmap).
@@ -100,10 +100,10 @@ mod linux {
 
     impl ksni::Tray for CalTray {
         fn id(&self) -> String {
-            "calendula-rs".into()
+            "kcalendar".into()
         }
         fn title(&self) -> String {
-            "Calendula".into()
+            "kCalendar".into()
         }
         fn category(&self) -> ksni::Category {
             ksni::Category::ApplicationStatus
@@ -128,7 +128,7 @@ mod linux {
         }
         fn tool_tip(&self) -> ksni::ToolTip {
             ksni::ToolTip {
-                title: "Calendula".into(),
+                title: "kCalendar".into(),
                 description: "Runs on for reminders. Click to open.".into(),
                 ..Default::default()
             }
@@ -148,7 +148,7 @@ mod linux {
                 .into()
             };
             vec![
-                item("Open Calendula", Command::Open),
+                item("Open kCalendar", Command::Open),
                 item("New event", Command::NewEvent),
                 item("Sync now", Command::SyncNow),
                 MenuItem::Separator,

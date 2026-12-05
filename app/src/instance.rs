@@ -1,4 +1,4 @@
-//! One Calendula per data folder. A second start hands over to the running one (which shows its
+//! One kCalendar per data folder. A second start hands over to the running one (which shows its
 //! window) and exits. A local socket: abstract namespace on Linux, a named pipe on Windows, a socket
 //! file in the temp folder on macOS.
 
@@ -20,10 +20,10 @@ pub struct First(interprocess::local_socket::Listener);
 fn name(data_dir: &Path) -> std::io::Result<Name<'static>> {
     let mut h = DefaultHasher::new();
     data_dir.hash(&mut h);
-    format!("calendula-rs-{:016x}.sock", h.finish()).to_ns_name::<GenericNamespaced>()
+    format!("kcalendar-{:016x}.sock", h.finish()).to_ns_name::<GenericNamespaced>()
 }
 
-/// `None` when another Calendula runs for `data_dir`: it was asked to show itself, so exit.
+/// `None` when another kCalendar runs for `data_dir`: it was asked to show itself, so exit.
 /// A failure to set up the socket is not fatal: this instance then runs without one.
 pub fn claim(data_dir: &Path) -> Option<Option<First>> {
     let Ok(name) = name(data_dir) else {
@@ -31,7 +31,7 @@ pub fn claim(data_dir: &Path) -> Option<Option<First>> {
     };
     if let Ok(mut other) = Stream::connect(name.clone()) {
         if writeln!(other, "{ACTIVATE}").is_ok() {
-            log::info!("Calendula is running already: showing its window");
+            log::info!("kCalendar is running already: showing its window");
             return None;
         }
     }
@@ -74,7 +74,7 @@ mod tests {
     #[test]
     fn second_start_activates_the_first() {
         let dir =
-            std::env::temp_dir().join(format!("calendula-instance-test-{}", std::process::id()));
+            std::env::temp_dir().join(format!("kcalendar-instance-test-{}", std::process::id()));
         let first = claim(&dir).expect("nothing runs yet").expect("socket");
         let (tx, rx) = mpsc::channel();
         listen(first, move || tx.send(()).unwrap());

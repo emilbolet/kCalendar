@@ -1,8 +1,8 @@
-//! Start Calendula hidden at login (`calendula --background`), so reminders work.
+//! Start kCalendar hidden at login (`kcalendar --background`), so reminders work.
 //!
-//!   Linux    $XDG_CONFIG_HOME/autostart/calendula-rs.desktop
-//!   macOS    ~/Library/LaunchAgents/org.calendula.CalendulaRs.plist
-//!   Windows  HKCU\Software\Microsoft\Windows\CurrentVersion\Run, value "CalendulaRs" (via reg.exe)
+//!   Linux    $XDG_CONFIG_HOME/autostart/kcalendar.desktop
+//!   macOS    ~/Library/LaunchAgents/org.kcalendar.KCalendar.plist
+//!   Windows  HKCU\Software\Microsoft\Windows\CurrentVersion\Run, value "KCalendar" (via reg.exe)
 //!
 //! The names differ from the Python app's (calendula.desktop, org.calendula.Calendula, "Calendula"),
 //! so the two never switch each other's autostart on or off.
@@ -46,14 +46,14 @@ fn desktop_quote(arg: &str) -> String {
 fn desktop_entry(cmd: &[String]) -> String {
     let exec: Vec<String> = cmd.iter().map(|a| desktop_quote(a)).collect();
     format!(
-        "[Desktop Entry]\nType=Application\nName=Calendula\nComment=Calendar reminders\n\
-         Exec={}\nIcon=calendula\nX-GNOME-Autostart-enabled=true\nNoDisplay=false\n",
+        "[Desktop Entry]\nType=Application\nName=kCalendar\nComment=Calendar reminders\n\
+         Exec={}\nIcon=kcalendar\nX-GNOME-Autostart-enabled=true\nNoDisplay=false\n",
         exec.join(" ")
     )
 }
 
 fn desktop_file(config_home: &Path) -> PathBuf {
-    config_home.join("autostart").join("calendula-rs.desktop")
+    config_home.join("autostart").join("kcalendar.desktop")
 }
 
 #[allow(dead_code)] // used on Linux only
@@ -91,7 +91,7 @@ mod platform {
 mod platform {
     use super::*;
 
-    const LABEL: &str = "org.calendula.CalendulaRs";
+    const LABEL: &str = "org.kcalendar.KCalendar";
 
     fn plist() -> Option<PathBuf> {
         directories::BaseDirs::new().map(|d| {
@@ -149,7 +149,7 @@ mod platform {
     use std::process::Command;
 
     const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-    const VALUE: &str = "CalendulaRs";
+    const VALUE: &str = "KCalendar";
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     fn reg(args: &[&str]) -> std::io::Result<std::process::Output> {
@@ -192,20 +192,20 @@ mod tests {
     #[test]
     fn desktop_entry_quotes_paths_with_spaces() {
         let cmd = vec![
-            "/home/me/My Apps/calendula".to_string(),
+            "/home/me/My Apps/kcalendar".to_string(),
             BACKGROUND_ARG.to_string(),
         ];
         let entry = desktop_entry(&cmd);
-        assert!(entry.contains("Exec=\"/home/me/My Apps/calendula\" --background\n"));
+        assert!(entry.contains("Exec=\"/home/me/My Apps/kcalendar\" --background\n"));
         assert_eq!(
-            desktop_entry(&["/usr/bin/calendula".into(), BACKGROUND_ARG.into()])
+            desktop_entry(&["/usr/bin/kcalendar".into(), BACKGROUND_ARG.into()])
                 .lines()
                 .find(|l| l.starts_with("Exec=")),
-            Some("Exec=/usr/bin/calendula --background")
+            Some("Exec=/usr/bin/kcalendar --background")
         );
         assert_eq!(
             desktop_file(Path::new("/x")),
-            PathBuf::from("/x/autostart/calendula-rs.desktop")
+            PathBuf::from("/x/autostart/kcalendar.desktop")
         );
     }
 }

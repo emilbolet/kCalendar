@@ -4,7 +4,7 @@
 > `Event.to_api` and `calendula --probe` refer to that code; here the equivalents are `Calendar::from_api`,
 > `model::parse_api_datetime` and `Event::to_api` (a probe command does not exist yet).
 
-Base URL: `https://api.infomaniak.com` (override with env `CALENDULA_API_BASE`).
+Base URL: `https://api.infomaniak.com` (override with env `KCALENDAR_API_BASE`).
 Auth: `Authorization: Bearer <token>`. Token scopes: `workspace:calendar`, `user_info`, `kmeet`.
 Token guide: https://faq.infomaniak.com/2582
 
@@ -93,7 +93,7 @@ falls back to a plain link. Not yet seen against the real API: the answer's exac
   `sequence`, `status`, `done`, `progress`, `event_poll_id`, `scheduled_absence_uuid`, `created_at`,
   `updated_at`.
 
-## Unverified (assumptions in the code, confirm with `calendula --probe`)
+## Unverified (assumptions in the code, confirm with the Python app's `calendula --probe`)
 
 - The exact largest `from`–`to` range (between 31 and 92 days).
 - Whether the calendar list is `data.calendars[]` or `data[]` (`api.calendars` accepts both).

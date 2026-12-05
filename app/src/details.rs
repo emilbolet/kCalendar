@@ -1,8 +1,8 @@
 //! What the event details card shows, without Slint types, so it is testable.
 
-use calendula_core::model::{Calendar, When};
-use calendula_core::store::StoredEvent;
 use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone};
+use kcalendar_core::model::{Calendar, When};
+use kcalendar_core::store::StoredEvent;
 
 /// One line per participant.
 #[derive(Debug, Clone, PartialEq)]
@@ -267,8 +267,8 @@ fn day_name(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use calendula_core::model::{Attendee, Event};
     use chrono::{FixedOffset, Utc};
+    use kcalendar_core::model::{Attendee, Event};
 
     fn cet() -> FixedOffset {
         FixedOffset::east_opt(3600).unwrap()

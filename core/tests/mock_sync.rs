@@ -4,11 +4,11 @@
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 
-use calendula_core::api::InfomaniakApi;
-use calendula_core::model::{build_attendees, Event, KmeetOptions, When};
-use calendula_core::store::{PushRequest, Store};
-use calendula_core::sync::run_once;
 use chrono::{Duration, Utc};
+use kcalendar_core::api::InfomaniakApi;
+use kcalendar_core::model::{build_attendees, Event, KmeetOptions, When};
+use kcalendar_core::store::{PushRequest, Store};
+use kcalendar_core::sync::run_once;
 
 struct Mock {
     child: Child,
@@ -164,7 +164,7 @@ fn old_series_deleted_on_server_goes_away() {
 /// The account dialog's check: a good token, a refused one, and no server at all.
 #[test]
 fn account_check() {
-    use calendula_core::api::check_account;
+    use kcalendar_core::api::check_account;
     let Some(mock) = start_mock() else {
         eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
         return;

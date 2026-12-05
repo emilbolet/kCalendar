@@ -1,14 +1,14 @@
 //! The event editor's logic without Slint types: filling the form from an event, reading it back
 //! into one, validation and the repeat presets. Times in the form are local wall clock.
 
-use calendula_core::model::{
-    build_attendees, local_timezone, random_kmeet_url, Attendee, Contact, Event, KmeetOptions,
-    Profile, When,
-};
-use calendula_core::store::PushRequest;
 use chrono::{
     DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc,
 };
+use kcalendar_core::model::{
+    build_attendees, local_timezone, random_kmeet_url, Attendee, Contact, Event, KmeetOptions,
+    Profile, When,
+};
+use kcalendar_core::store::PushRequest;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Repeat {
@@ -75,7 +75,7 @@ pub struct Form {
     pub ends: Ends,
     pub location: String,
     pub notes: String,
-    /// Local only (see `calendula_core::reminders`): `None` is the default.
+    /// Local only (see `kcalendar_core::reminders`): `None` is the default.
     pub reminder: Option<i32>,
     /// Participants' addresses, in the order shown (the organizer too, when there is one).
     pub guests: Vec<String>,

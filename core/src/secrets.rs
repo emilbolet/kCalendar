@@ -1,10 +1,10 @@
-//! The Infomaniak API token: from `CALENDULA_TOKEN`, else the system keyring, else a private file.
+//! The Infomaniak API token: from `KCALENDAR_TOKEN`, else the system keyring, else a private file.
 //!
-//! The keyring entry is the one the Python app (calendual) uses, so a token saved there is found here:
-//! - Linux etc.: Secret Service item with `xdg:schema = org.calendula.Token`, `account = default`
+//! The keyring entry (its own: the Python app, Calendula, keeps `org.calendula.Token`):
+//! - Linux etc.: Secret Service item with `xdg:schema = org.kcalendar.Token`, `account = default`
 //!   (what libsecret writes for that schema)
-//! - macOS: Keychain generic password, service `org.calendula.Token`, account `default`
-//! - Windows: Credential Manager generic credential `org.calendula.Token`, user `default`, UTF-16
+//! - macOS: Keychain generic password, service `org.kcalendar.Token`, account `default`
+//! - Windows: Credential Manager generic credential `org.kcalendar.Token`, user `default`, UTF-16
 //!
 //! Never log or print the token.
 
@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-pub const SERVICE: &str = "org.calendula.Token";
+pub const SERVICE: &str = "org.kcalendar.Token";
 pub const ACCOUNT: &str = "default";
-pub const LABEL: &str = "Calendula – Infomaniak API token";
+pub const LABEL: &str = "kCalendar – Infomaniak API token";
 
 /// A place that can hold one secret. `get` is `Ok(None)` when there simply is none yet; `Err` means
 /// the store is missing, locked or refused.
@@ -36,7 +36,7 @@ pub enum Saved {
 pub struct Secrets {
     backend: Box<dyn Backend>,
     fallback: PathBuf,
-    /// `CALENDULA_TOKEN`, read once.
+    /// `KCALENDAR_TOKEN`, read once.
     env: Option<String>,
 }
 
@@ -73,7 +73,7 @@ impl Secrets {
         self.env.clone().or_else(|| self.saved())
     }
 
-    /// The saved token (keyring or file), ignoring `CALENDULA_TOKEN`.
+    /// The saved token (keyring or file), ignoring `KCALENDAR_TOKEN`.
     pub fn saved(&self) -> Option<String> {
         match self.backend.get() {
             Ok(Some(t)) if !t.trim().is_empty() => return Some(t.trim().to_string()),
@@ -86,7 +86,7 @@ impl Secrets {
             .filter(|t| !t.is_empty())
     }
 
-    /// Whether the token comes from `CALENDULA_TOKEN` (then saving one changes nothing).
+    /// Whether the token comes from `KCALENDAR_TOKEN` (then saving one changes nothing).
     pub fn from_env(&self) -> bool {
         self.env.is_some()
     }
@@ -137,7 +137,7 @@ impl Backend for NoKeyring {
 }
 
 fn env_token() -> Option<String> {
-    std::env::var("CALENDULA_TOKEN")
+    std::env::var("KCALENDAR_TOKEN")
         .ok()
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty())

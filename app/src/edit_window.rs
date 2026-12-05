@@ -4,10 +4,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use anyhow::Result;
-use calendula_core::model::{Calendar, Contact, Event, KmeetOptions, Profile, When};
-use calendula_core::reminders;
-use calendula_core::store::PushRequest;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
+use kcalendar_core::model::{Calendar, Contact, Event, KmeetOptions, Profile, When};
+use kcalendar_core::reminders;
+use kcalendar_core::store::PushRequest;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::editor::{guest_line, repeat_labels, suggestions, typed_addresses, Ends, Form, Repeat};

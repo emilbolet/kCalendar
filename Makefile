@@ -9,16 +9,16 @@ help:
 test:
 	cargo test --workspace
 
-# Against the REAL account: the token from the keyring (or CALENDULA_TOKEN).
+# Against the REAL account: the token from the keyring (or KCALENDAR_TOKEN).
 run:
-	cargo run -p calendula
+	cargo run -p kcalendar
 
 # The app against the fake Infomaniak server, with throw-away data. Safe for UI work.
 run-mock:
 	@mkdir -p $(MOCKDIR)
 	@python3 tools/mock_server.py $(PORT) & echo $$! > target/mock.pid; sleep 1; \
-	CALENDULA_DATA_DIR=$(CURDIR)/$(MOCKDIR)/data CALENDULA_API_BASE=http://127.0.0.1:$(PORT) \
-	CALENDULA_TOKEN=test-token cargo run -p calendula; \
+	KCALENDAR_DATA_DIR=$(CURDIR)/$(MOCKDIR)/data KCALENDAR_API_BASE=http://127.0.0.1:$(PORT) \
+	KCALENDAR_TOKEN=test-token cargo run -p kcalendar; \
 	kill `cat target/mock.pid` 2>/dev/null; rm -f target/mock.pid
 
 # Just the fake server, with a demo week of events (for integration tests or a second terminal).
@@ -33,7 +33,7 @@ fmt:
 	cargo fmt --all
 
 release:
-	cargo build --release -p calendula
+	cargo build --release -p kcalendar
 
 # Linux build dependencies for Slint (winit + femtovg) and the mock server.
 dev-deps:

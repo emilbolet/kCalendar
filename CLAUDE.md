@@ -1,4 +1,4 @@
-# Calendula (Rust + Slint)
+# kCalendar (Rust + Slint)
 
 Cross-platform calendar (Linux, Windows, macOS) that syncs both ways with Infomaniak kSuite Calendar
 through the Infomaniak REST API, works offline, and creates kMeet video meetings. Rust, UI in Slint.
@@ -12,7 +12,7 @@ UI details. Read it, don't copy its structure blindly.
 ```sh
 make test       # cargo test --workspace (unit tests + sync against the mock server)
 make run-mock   # the app against tools/mock_server.py with throw-away data (safe for UI work)
-make run        # against the REAL account: needs CALENDULA_TOKEN
+make run        # against the REAL account: needs KCALENDAR_TOKEN
 make lint       # rustfmt --check + clippy -D warnings (CI runs both)
 make release    # optimised build
 make dev-deps   # apt packages for building Slint on Linux (asks for sudo)
@@ -21,9 +21,9 @@ make dev-deps   # apt packages for building Slint on Linux (asks for sudo)
 ## Layout
 
 ```
-core/               calendula-core: no UI, testable headless
-  src/config.rs     paths (CALENDULA_DATA_DIR), API base (CALENDULA_API_BASE)
-  src/secrets.rs    the token: CALENDULA_TOKEN, else keyring (same entry as the Python app), else a 0600
+core/               kcalendar-core: no UI, testable headless
+  src/config.rs     paths (KCALENDAR_DATA_DIR), API base (KCALENDAR_API_BASE)
+  src/secrets.rs    the token: KCALENDAR_TOKEN, else keyring (org.kcalendar.Token; not the Python app's), else a 0600
                     file; a non-default API base never touches the keyring (file in the data folder)
   src/api.rs        InfomaniakApi (ureq, blocking), check_account() for the account window. ApiError: Network (offline/5xx/429), Auth (401/403), NotFound, Api
   src/model.rs      Calendar, Event, When (Timed/AllDay), from_api / to_api
@@ -36,7 +36,7 @@ core/               calendula-core: no UI, testable headless
                     room falls back to a plain link), pull a window in 28-day chunks, server deletions, merge(),
                     profile + contacts (hourly); notes for the status line
   tests/mock_sync.rs  end-to-end sync against the mock server
-app/                calendula: the Slint UI
+app/                kcalendar: the Slint UI
   ui/app.slint      main window (toolbar, header + all-day row, time grid, status line, details popup)
   ui/details.slint  the event details card (texts and flags come from details.rs)
   ui/editor.slint   the editor window (a separate window, one at a time)
@@ -84,8 +84,8 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 
 ## Testing rules
 
-- Never let tests talk to the real Infomaniak API. Use `tools/mock_server.py` (`CALENDULA_API_BASE`,
-  `CALENDULA_TOKEN=test-token`, `CALENDULA_DATA_DIR` in a temp folder).
+- Never let tests talk to the real Infomaniak API. Use `tools/mock_server.py` (`KCALENDAR_API_BASE`,
+  `KCALENDAR_TOKEN=test-token`, `KCALENDAR_DATA_DIR` in a temp folder).
 - When real API behaviour is learned: `docs/infomaniak-api.md` → `tools/mock_server.py` (make the fake
   behave like the real thing) → a test that fails → the fix.
 - `make test` and `make lint` must pass before committing.
@@ -93,14 +93,16 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 
 ## Gotchas
 
-- Data folder is `calendula-rs` (not `calendula`) so this app never opens the Python app's database.
-  Rename when this version replaces it, with a migration or a fresh sync.
+- The app was called Calendula (like the Python app) until 2026-12-05; it is kCalendar now, an
+  unofficial client: never present it as an Infomaniak product, no Infomaniak/kSuite logos. Data
+  folder `kcalendar` (the Python app's is `calendula`, the old one here `calendula-rs`).
 - Closing the main window only hides it (Linux, or wherever a tray icon is up): the app runs on for
   reminders. Ctrl+Q or the tray's Quit end it. `make run*` started while one runs just shows that one.
-- Autostart and the single-instance socket use names apart from the Python app's (calendula-rs.desktop,
-  org.calendula.CalendulaRs, CalendulaRs): never touch the Python app's autostart.
+- Autostart, keyring and the single-instance socket use names apart from the Python app's
+  (kcalendar.desktop, org.kcalendar.KCalendar, KCalendar, org.kcalendar.Token): never touch the
+  Python app's (calendula.desktop, org.calendula.*).
 - Secrets: never print, log or commit the token. zbus logs raw D-Bus bytes at info: keep it at `warn`.
-- `make run-mock` sets CALENDULA_TOKEN; to try the account window run without it (the mock token is
+- `make run-mock` sets KCALENDAR_TOKEN; to try the account window run without it (the mock token is
   `test-token`). Testing against the mock never writes to the real keyring entry.
 - Debug builds are slow at building Slint views (a view switch ~1 s); judge speed on `make release`
   (~50 ms). The first release build takes ~17 minutes (LTO).

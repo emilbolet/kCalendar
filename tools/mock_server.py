@@ -1,4 +1,4 @@
-"""A small fake of the Infomaniak calendar/kMeet API for testing Calendula."""
+"""A small fake of the Infomaniak calendar/kMeet API for testing kCalendar."""
 
 import json
 import re

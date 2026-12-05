@@ -49,7 +49,7 @@ impl InfomaniakApi {
     pub fn new(base: impl Into<String>, token: impl Into<String>) -> Self {
         let agent = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(30))
-            .user_agent(concat!("Calendula/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("kCalendar/", env!("CARGO_PKG_VERSION")))
             .build();
         Self {
             base: base.into().trim_end_matches('/').to_string(),

@@ -34,4 +34,4 @@ jobs:
       - name: Test
         run: cargo test --workspace
       - name: Release build
-        run: cargo build --release -p calendula
+        run: cargo build --release -p kcalendar

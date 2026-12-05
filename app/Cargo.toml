@@ -1,5 +1,5 @@
 [package]
-name = "calendula"
+name = "kcalendar"
 description = "Calendar for Infomaniak kSuite with offline sync and kMeet meetings"
 version.workspace = true
 edition.workspace = true
@@ -8,7 +8,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-calendula-core.workspace = true
+kcalendar-core.workspace = true
 anyhow.workspace = true
 log.workspace = true
 env_logger.workspace = true

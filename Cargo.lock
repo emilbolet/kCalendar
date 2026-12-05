@@ -695,47 +695,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
-name = "calendula"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "calendula-core",
- "chrono",
- "chrono-tz",
- "directories",
- "env_logger",
- "interprocess",
- "ksni",
- "log",
- "notify-rust",
- "open",
- "slint",
- "slint-build",
-]
-
-[[package]]
-name = "calendula-core"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "chrono",
- "chrono-tz",
- "directories",
- "getrandom 0.2.17",
- "iana-time-zone",
- "keyring",
- "log",
- "rrule",
- "rusqlite",
- "secret-service",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "ureq",
-]
-
-[[package]]
 name = "calloop"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2766,6 +2725,47 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "kcalendar"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "chrono-tz",
+ "directories",
+ "env_logger",
+ "interprocess",
+ "kcalendar-core",
+ "ksni",
+ "log",
+ "notify-rust",
+ "open",
+ "slint",
+ "slint-build",
+]
+
+[[package]]
+name = "kcalendar-core"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "chrono-tz",
+ "directories",
+ "getrandom 0.2.17",
+ "iana-time-zone",
+ "keyring",
+ "log",
+ "rrule",
+ "rusqlite",
+ "secret-service",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "ureq",
 ]
 
 [[package]]

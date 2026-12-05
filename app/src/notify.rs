@@ -4,8 +4,8 @@
 //! the notification itself opens the day too. Windows / macOS: a plain notification for now.
 //! Each notification waits for its answer on a thread of its own; "Open" hops to the UI thread.
 
-use calendula_core::reminders::Due;
 use chrono::Datelike;
+use kcalendar_core::reminders::Due;
 
 use crate::AppWindow;
 
@@ -25,7 +25,7 @@ pub fn show(due: Due, ui: slint::Weak<AppWindow>) {
 
 fn base(due: &Due) -> notify_rust::Notification {
     let mut n = notify_rust::Notification::new();
-    n.appname("Calendula")
+    n.appname("kCalendar")
         .summary(&due.title)
         .icon("x-office-calendar");
     n

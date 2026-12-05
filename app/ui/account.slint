@@ -10,15 +10,15 @@ component Para inherits Text {
 }
 
 export component AccountWindow inherits Window {
-    title: "Connect Infomaniak – Calendula";
-    icon: @image-url("calendula.svg");
+    title: "Connect Infomaniak – kCalendar";
+    icon: @image-url("kcalendar.svg");
     preferred-width: 560px;
     min-width: 460px;
 
     in property <string> scopes;
     // where a saved token is kept, in words
     in property <string> place;
-    // a token is saved already / the token comes from CALENDULA_TOKEN
+    // a token is saved already / the token comes from KCALENDAR_TOKEN
     in property <bool> has-saved;
     in property <bool> from-env;
     in-out property <string> token;
@@ -40,7 +40,7 @@ export component AccountWindow inherits Window {
         spacing: 12px;
 
         Para {
-            text: "Calendula talks to your kSuite calendar through the Infomaniak API. It needs a personal API token, which you create once:";
+            text: "kCalendar talks to your kSuite calendar through the Infomaniak API. It needs a personal API token, which you create once:";
         }
         VerticalLayout {
             padding-left: 8px;
@@ -50,7 +50,7 @@ export component AccountWindow inherits Window {
             Para { text: "3.  Confirm with your password, copy the token and paste it below."; }
         }
         Para {
-            text: "The token is kept in " + root.place + ".";
+            text: "The token is kept in " + root.place + ". kCalendar is an unofficial client, not made by Infomaniak.";
             opacity: 0.7;
             font-size: 12px;
         }
@@ -76,7 +76,7 @@ export component AccountWindow inherits Window {
             accepted => { root.connect(); }
         }
         if root.from-env: Para {
-            text: "CALENDULA_TOKEN is set, so Calendula uses that token while it is set. A token saved here is used when it is not.";
+            text: "KCALENDAR_TOKEN is set, so kCalendar uses that token while it is set. A token saved here is used when it is not.";
             opacity: 0.7;
             font-size: 12px;
         }

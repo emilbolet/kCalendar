@@ -1,6 +1,6 @@
 [package]
-name = "calendula-core"
-description = "Calendula without a UI: Infomaniak API client, local store, sync"
+name = "kcalendar-core"
+description = "kCalendar without a UI: Infomaniak API client, local store, sync"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
