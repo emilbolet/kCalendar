@@ -1,0 +1,211 @@
+//! Start Calendula hidden at login (`calendula --background`), so reminders work.
+//!
+//!   Linux    $XDG_CONFIG_HOME/autostart/calendula-rs.desktop
+//!   macOS    ~/Library/LaunchAgents/org.calendula.CalendulaRs.plist
+//!   Windows  HKCU\Software\Microsoft\Windows\CurrentVersion\Run, value "CalendulaRs" (via reg.exe)
+//!
+//! The names differ from the Python app's (calendula.desktop, org.calendula.Calendula, "Calendula"),
+//! so the two never switch each other's autostart on or off.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+
+pub const BACKGROUND_ARG: &str = "--background";
+
+/// This program, started in the background.
+fn command() -> Result<Vec<String>> {
+    let exe = std::env::current_exe().context("cannot find this program's path")?;
+    Ok(vec![exe.display().to_string(), BACKGROUND_ARG.to_string()])
+}
+
+pub fn is_enabled() -> bool {
+    platform::is_enabled()
+}
+
+pub fn set(enabled: bool) -> Result<()> {
+    platform::set(enabled)
+}
+
+/// An argument for a .desktop `Exec=` line: quoted when it needs to be.
+fn desktop_quote(arg: &str) -> String {
+    if arg.chars().any(|c| " \t\n\"'\\><~|&;$*?#()`".contains(c)) {
+        let escaped: String = arg
+            .chars()
+            .flat_map(|c| match c {
+                '"' | '`' | '$' | '\\' => vec!['\\', c],
+                c => vec![c],
+            })
+            .collect();
+        format!("\"{escaped}\"")
+    } else {
+        arg.to_string()
+    }
+}
+
+fn desktop_entry(cmd: &[String]) -> String {
+    let exec: Vec<String> = cmd.iter().map(|a| desktop_quote(a)).collect();
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Calendula\nComment=Calendar reminders\n\
+         Exec={}\nIcon=calendula\nX-GNOME-Autostart-enabled=true\nNoDisplay=false\n",
+        exec.join(" ")
+    )
+}
+
+fn desktop_file(config_home: &Path) -> PathBuf {
+    config_home.join("autostart").join("calendula-rs.desktop")
+}
+
+#[allow(dead_code)] // used on Linux only
+fn config_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| directories::BaseDirs::new().map(|d| d.home_dir().join(".config")))
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+mod platform {
+    use super::*;
+
+    pub fn is_enabled() -> bool {
+        config_home().is_some_and(|c| desktop_file(&c).exists())
+    }
+
+    pub fn set(enabled: bool) -> Result<()> {
+        let path = desktop_file(&config_home().context("no home folder")?);
+        if enabled {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(&path, desktop_entry(&command()?))
+                .with_context(|| format!("cannot write {}", path.display()))?;
+        } else if path.exists() {
+            std::fs::remove_file(&path)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::*;
+
+    const LABEL: &str = "org.calendula.CalendulaRs";
+
+    fn plist() -> Option<PathBuf> {
+        directories::BaseDirs::new().map(|d| {
+            d.home_dir()
+                .join("Library/LaunchAgents")
+                .join(format!("{LABEL}.plist"))
+        })
+    }
+
+    fn xml(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+
+    pub fn is_enabled() -> bool {
+        plist().is_some_and(|p| p.exists())
+    }
+
+    pub fn set(enabled: bool) -> Result<()> {
+        let path = plist().context("no home folder")?;
+        if enabled {
+            let args: String = command()?
+                .iter()
+                .map(|a| format!("<string>{}</string>", xml(a)))
+                .collect();
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(
+                &path,
+                format!(
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                     <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+                     \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+                     <plist version=\"1.0\"><dict>\
+                     <key>Label</key><string>{LABEL}</string>\
+                     <key>ProgramArguments</key><array>{args}</array>\
+                     <key>RunAtLoad</key><true/>\
+                     <key>ProcessType</key><string>Interactive</string>\
+                     </dict></plist>\n"
+                ),
+            )?;
+        } else if path.exists() {
+            std::fs::remove_file(&path)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    const VALUE: &str = "CalendulaRs";
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    fn reg(args: &[&str]) -> std::io::Result<std::process::Output> {
+        Command::new("reg")
+            .args(args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+    }
+
+    pub fn is_enabled() -> bool {
+        reg(&["query", RUN_KEY, "/v", VALUE]).is_ok_and(|o| o.status.success())
+    }
+
+    pub fn set(enabled: bool) -> Result<()> {
+        let out = if enabled {
+            let cmd = command()?;
+            let line = format!("\"{}\" {}", cmd[0], cmd[1]);
+            reg(&[
+                "add", RUN_KEY, "/v", VALUE, "/t", "REG_SZ", "/d", &line, "/f",
+            ])?
+        } else {
+            if !is_enabled() {
+                return Ok(());
+            }
+            reg(&["delete", RUN_KEY, "/v", VALUE, "/f"])?
+        };
+        anyhow::ensure!(
+            out.status.success(),
+            "reg.exe: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_entry_quotes_paths_with_spaces() {
+        let cmd = vec![
+            "/home/me/My Apps/calendula".to_string(),
+            BACKGROUND_ARG.to_string(),
+        ];
+        let entry = desktop_entry(&cmd);
+        assert!(entry.contains("Exec=\"/home/me/My Apps/calendula\" --background\n"));
+        assert_eq!(
+            desktop_entry(&["/usr/bin/calendula".into(), BACKGROUND_ARG.into()])
+                .lines()
+                .find(|l| l.starts_with("Exec=")),
+            Some("Exec=/usr/bin/calendula --background")
+        );
+        assert_eq!(
+            desktop_file(Path::new("/x")),
+            PathBuf::from("/x/autostart/calendula-rs.desktop")
+        );
+    }
+}

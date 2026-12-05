@@ -1,0 +1,86 @@
+//! One Calendula per data folder. A second start hands over to the running one (which shows its
+//! window) and exits. A local socket: abstract namespace on Linux, a named pipe on Windows, a socket
+//! file in the temp folder on macOS.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+
+use interprocess::local_socket::{
+    prelude::*, GenericNamespaced, ListenerOptions, Name, Stream, ToNsName,
+};
+
+const ACTIVATE: &str = "activate";
+
+/// The running instance's listener; `listen` serves it.
+pub struct First(interprocess::local_socket::Listener);
+
+/// The socket name for this data folder (the mock and the real account can run side by side).
+fn name(data_dir: &Path) -> std::io::Result<Name<'static>> {
+    let mut h = DefaultHasher::new();
+    data_dir.hash(&mut h);
+    format!("calendula-rs-{:016x}.sock", h.finish()).to_ns_name::<GenericNamespaced>()
+}
+
+/// `None` when another Calendula runs for `data_dir`: it was asked to show itself, so exit.
+/// A failure to set up the socket is not fatal: this instance then runs without one.
+pub fn claim(data_dir: &Path) -> Option<Option<First>> {
+    let Ok(name) = name(data_dir) else {
+        return Some(None);
+    };
+    if let Ok(mut other) = Stream::connect(name.clone()) {
+        if writeln!(other, "{ACTIVATE}").is_ok() {
+            log::info!("Calendula is running already: showing its window");
+            return None;
+        }
+    }
+    match ListenerOptions::new()
+        .name(name)
+        .try_overwrite(true) // a socket file left by a crash (macOS)
+        .create_sync()
+    {
+        Ok(l) => Some(Some(First(l))),
+        Err(e) => {
+            log::warn!("single instance: {e}");
+            Some(None)
+        }
+    }
+}
+
+/// Serves later starts on a thread of its own: `on_activate` for each.
+pub fn listen(first: First, on_activate: impl Fn() + Send + 'static) {
+    let spawned = std::thread::Builder::new()
+        .name("instance".into())
+        .spawn(move || {
+            for conn in first.0.incoming().filter_map(Result::ok) {
+                let mut line = String::new();
+                if BufReader::new(conn).read_line(&mut line).is_ok() && line.trim() == ACTIVATE {
+                    on_activate();
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        log::warn!("single instance: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn second_start_activates_the_first() {
+        let dir =
+            std::env::temp_dir().join(format!("calendula-instance-test-{}", std::process::id()));
+        let first = claim(&dir).expect("nothing runs yet").expect("socket");
+        let (tx, rx) = mpsc::channel();
+        listen(first, move || tx.send(()).unwrap());
+        assert!(claim(&dir).is_none(), "the second start hands over");
+        rx.recv_timeout(Duration::from_secs(5)).expect("activated");
+        // another data folder is another instance
+        assert!(claim(&dir.join("other")).is_some());
+    }
+}

@@ -2,12 +2,15 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod account;
+mod autostart;
 mod details;
 mod edit_window;
 mod editor;
+mod instance;
 mod minical;
 mod month;
 mod notify;
+mod tray;
 mod view;
 mod week;
 
@@ -301,7 +304,14 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    // started at login: no window until asked for one
+    let background = std::env::args().any(|a| a == autostart::BACKGROUND_ARG);
+
     let paths = config::Paths::new()?;
+    // one Calendula per data folder: a second start shows the first one's window and ends
+    let Some(first) = instance::claim(&paths.data) else {
+        return Ok(());
+    };
     let store = Arc::new(Store::open(&paths.database())?);
     log::info!("data in {}", paths.data.display());
 
@@ -360,7 +370,7 @@ fn main() -> Result<()> {
             }
         }
     });
-    if engine.borrow().is_none() {
+    if engine.borrow().is_none() && !background {
         ui.invoke_account();
     }
 
@@ -652,8 +662,75 @@ fn main() -> Result<()> {
         move || check(),
     );
 
-    ui.run()?;
+    // Tray, later starts and closing the window. Calendula runs on with its window closed (for
+    // reminders) where it can be found again: a tray icon, or on Linux by starting it again.
+    let tray = tray::start(ui.as_weak(), tray_icon());
+    let keep_running = tray.is_some() || cfg!(all(unix, not(target_os = "macos")));
+    ui.on_tray_command({
+        let weak = ui.as_weak();
+        move |cmd| {
+            let Some(ui) = weak.upgrade() else { return };
+            match tray::Command::from_index(cmd) {
+                Some(tray::Command::Open) => bring_up(&ui),
+                Some(tray::Command::NewEvent) => {
+                    bring_up(&ui);
+                    ui.invoke_new_event();
+                }
+                Some(tray::Command::SyncNow) => ui.invoke_sync_now(),
+                Some(tray::Command::Quit) => ui.invoke_quit(),
+                None => {}
+            }
+        }
+    });
+    ui.on_quit(|| {
+        let _ = slint::quit_event_loop();
+    });
+    if let Some(first) = first {
+        let weak = ui.as_weak();
+        instance::listen(first, move || {
+            let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_tray_command(0));
+        });
+    }
+    ui.window().on_close_requested(move || {
+        if !keep_running {
+            let _ = slint::quit_event_loop();
+        }
+        slint::CloseRequestResponse::HideWindow
+    });
+
+    if !background {
+        ui.show()?;
+    }
+    slint::run_event_loop_until_quit()?;
+    drop(tray);
     Ok(())
+}
+
+/// Shows the main window and brings it to the front.
+fn bring_up(ui: &AppWindow) {
+    use slint::winit_030::WinitWindowAccessor;
+    if let Err(e) = ui.show() {
+        log::error!("cannot show the window: {e}");
+    }
+    ui.window().with_winit_window(|w| {
+        w.set_minimized(false);
+        w.focus_window();
+    });
+}
+
+/// The app icon in pixels for the tray, from the same SVG as the window icon.
+fn tray_icon() -> Option<tray::Icon> {
+    let img = slint::Image::load_from_svg_data(include_bytes!("../ui/calendula.svg")).ok()?;
+    let Some(px) = img.to_rgba8() else {
+        log::debug!("the app icon has no pixels for the tray");
+        return None;
+    };
+    log::debug!("tray icon {}x{}", px.width(), px.height());
+    Some(tray::Icon::from_rgba(
+        px.width(),
+        px.height(),
+        px.as_bytes(),
+    ))
 }
 
 /// Shows the reminders that are due and not shown yet.

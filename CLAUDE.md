@@ -47,6 +47,9 @@ app/                calendula: the Slint UI
   src/editor.rs     editor Form: from/to Event, validation, repeat presets, series shift; unit-tested
   src/edit_window.rs  opens EditorWindow and moves values between it and Form
   src/account.rs    the account window: checks a token off the UI thread, saves or forgets it
+  src/tray.rs       tray icon (Linux: ksni StatusNotifierItem): Open, New event, Sync now, Start at login, Quit
+  src/instance.rs   one instance per data folder (interprocess local socket); a second start shows the first
+  src/autostart.rs  start at login with --background (.desktop / LaunchAgent / Run key via reg.exe)
   src/notify.rs     reminder notifications (notify-rust); Linux: Join kMeet / click opens the day
   src/main.rs       wiring: Store + SyncEngine (started / switched / stopped by the token) + AppWindow callbacks
 tools/mock_server.py  fake Infomaniak API (Python + dateutil), copied from the Python repo
@@ -88,6 +91,10 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 
 - Data folder is `calendula-rs` (not `calendula`) so this app never opens the Python app's database.
   Rename when this version replaces it, with a migration or a fresh sync.
+- Closing the main window only hides it (Linux, or wherever a tray icon is up): the app runs on for
+  reminders. Ctrl+Q or the tray's Quit end it. `make run*` started while one runs just shows that one.
+- Autostart and the single-instance socket use names apart from the Python app's (calendula-rs.desktop,
+  org.calendula.CalendulaRs, CalendulaRs): never touch the Python app's autostart.
 - Secrets: never print, log or commit the token. zbus logs raw D-Bus bytes at info: keep it at `warn`.
 - `make run-mock` sets CALENDULA_TOKEN; to try the account window run without it (the mock token is
   `test-token`). Testing against the mock never writes to the real keyring entry.
@@ -104,7 +111,7 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 2. Drag to move/resize, "discard my change" on a refused push, Delete in the editor.
 3. Calendar visibility toggles (sidebar), remember the last view, scroll the grid to now.
 4. Preferences.
-5. Tray + keep running when the window is closed (reminders stop with the window now), autostart,
-   single instance. Reminder in the details card; Windows/macOS notifications have no buttons yet.
+5. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
+   the details card; Windows/macOS notifications have no buttons yet.
 6. kMeet meetings (POST /1/kmeet/rooms), attendees and invitations, contacts autocomplete.
 7. Packaging: .deb (cargo-deb), Windows installer, macOS .app (signing/notarisation).

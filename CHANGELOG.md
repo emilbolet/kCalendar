@@ -16,6 +16,10 @@
   or a custom rule ending never / on a date / after a number of times, location, notes. Opened from
   the card's Edit button, by double-click on an empty slot, the New event button or the N key.
   Editing one occurrence of a series moves the whole series by as much.
+- Runs on with its window closed, so reminders keep coming: a tray icon (Linux: KDE, Cinnamon, XFCE,
+  GNOME with the AppIndicator extension) with Open, New event, Sync now, Start at login and Quit.
+  Ctrl+Q quits. Starting Calendula again shows the running one. "Start at login" starts it hidden.
+  Windows and macOS have no tray icon yet: there closing the window still quits.
 - Reminders: a desktop notification before an event (default 10 minutes before timed events, none
   for all-day ones; per event in the editor: none, at the start, 5 minutes to 1 day before). Kept on
   this computer only, never synced; each shows once, also after a restart. On Linux it has a

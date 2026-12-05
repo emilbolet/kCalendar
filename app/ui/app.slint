@@ -73,6 +73,10 @@ export component AppWindow inherits Window {
     callback new-event();
     callback create-at(int, float);
     callback create-on-cell(int);
+    // from the tray or a second start: 0 open, 1 new event, 2 sync now, 3 quit (tray::Command)
+    callback tray-command(int);
+    // quit for real (Ctrl+Q, tray): closing the window only hides it
+    callback quit();
     // a reminder's "Open": show that day (year, month, day)
     callback reveal-day(int, int, int);
     // Rust asks for a redraw from the store (after a sync); handled on the UI thread
@@ -121,6 +125,7 @@ export component AppWindow inherits Window {
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(event) => {
+            if (event.modifiers.control && (event.text == "q" || event.text == "Q")) { root.quit(); return accept; }
             if (event.text == Key.LeftArrow) { root.previous(); return accept; }
             if (event.text == Key.RightArrow) { root.next(); return accept; }
             if (event.text == "t") { root.today(); return accept; }

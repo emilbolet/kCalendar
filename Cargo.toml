@@ -24,10 +24,12 @@ iana-time-zone = "0.1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 ureq = { version = "2", features = ["json"] }
 rrule = "0.14"
-slint = "1"
+slint = { version = "1", features = ["unstable-winit-030"] }
 slint-build = "1"
 open = "5"
 notify-rust = "4"
+interprocess = "2"
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 keyring = "3.6"
 secret-service = { version = "4", features = ["rt-async-io-crypto-rust"] }
 tempfile = "3"

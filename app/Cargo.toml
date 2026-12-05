@@ -16,7 +16,12 @@ chrono.workspace = true
 chrono-tz.workspace = true
 slint.workspace = true
 open.workspace = true
+directories.workspace = true
 notify-rust.workspace = true
+interprocess.workspace = true
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+ksni.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true
