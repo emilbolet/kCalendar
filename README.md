@@ -26,13 +26,12 @@ make run-mock   # try it with demo data from a fake server
 ## Use with your account
 
 Create an Infomaniak API token with the scopes
-`workspace:calendar`, `user_info` and `kmeet` (guide: https://faq.infomaniak.com/2582), then:
+`workspace:calendar`, `user_info` and `kmeet` (guide: https://faq.infomaniak.com/2582), start
+Calendula (`make run`) and paste it in the "Connect Infomaniak" window. The token is kept in the
+system keyring (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows), or in a
+file only you can read when there is no keyring. A token saved by the Python version is found too.
 
-```sh
-CALENDULA_TOKEN=... make run
-```
-
-Keyring storage for the token is planned.
+`CALENDULA_TOKEN=... make run` uses a token without saving it.
 
 ## License
 

@@ -157,3 +157,21 @@ fn old_series_deleted_on_server_goes_away() {
         "deleted on the server, so gone here"
     );
 }
+
+/// The account dialog's check: a good token, a refused one, and no server at all.
+#[test]
+fn account_check() {
+    use calendula_core::api::check_account;
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    assert_eq!(
+        check_account(&InfomaniakApi::new(&mock.url, "test-token")).unwrap(),
+        "Connected as me@example.com: 2 calendars found."
+    );
+    let refused = check_account(&InfomaniakApi::new(&mock.url, "wrong")).unwrap_err();
+    assert!(refused.contains("refused"), "{refused}");
+    let offline = check_account(&InfomaniakApi::new("http://127.0.0.1:9", "x")).unwrap_err();
+    assert!(offline.contains("online"), "{offline}");
+}

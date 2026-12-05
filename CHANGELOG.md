@@ -16,6 +16,11 @@
   or a custom rule ending never / on a date / after a number of times, location, notes. Opened from
   the card's Edit button, by double-click on an empty slot, the New event button or the N key.
   Editing one occurrence of a series moves the whole series by as much.
+- "Connect Infomaniak" window: how to make a token, paste it, checked against the API before it is
+  saved. The token is kept in the system keyring (Secret Service / Keychain / Credential Manager),
+  the same entry as the Python version, or a private file without a keyring. A bar under the toolbar
+  says when Calendula is not connected or the token was refused; "Account…" in the status line opens
+  the window, which can also forget the token. CALENDULA_TOKEN still overrides it.
 - Day, work week, week and month views (toolbar or D / X / W / M). The month shows six weeks with
   all-day bars and timed events as dot, time and title, "+n more" when a day is full; a day number
   opens that day. Mini calendar sidebar with week numbers (hidden in narrow windows); the editor's

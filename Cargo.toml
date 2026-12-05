@@ -27,6 +27,9 @@ rrule = "0.14"
 slint = "1"
 slint-build = "1"
 open = "5"
+keyring = "3.6"
+secret-service = { version = "4", features = ["rt-async-io-crypto-rust"] }
+tempfile = "3"
 
 [profile.release]
 lto = "thin"

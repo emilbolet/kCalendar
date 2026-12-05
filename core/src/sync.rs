@@ -64,6 +64,8 @@ fn start_date(ev: &Event) -> NaiveDate {
 
 enum Msg {
     Sync,
+    /// A new token (or server): use this client from now on, and sync.
+    SetApi(Box<InfomaniakApi>),
     Quit,
 }
 
@@ -82,29 +84,35 @@ impl SyncEngine {
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("sync".into())
-            .spawn(move || loop {
-                on_status(SyncStatus::Syncing);
-                on_status(match run_once(&store, &api) {
-                    Ok(()) => SyncStatus::Synced(Local::now()),
-                    Err(e) => match e.downcast_ref::<ApiError>() {
-                        Some(ApiError::Network(m)) => SyncStatus::Offline(m.clone()),
-                        Some(ApiError::Auth) => SyncStatus::AuthFailed,
-                        _ => {
-                            log::warn!("sync failed: {e:#}");
-                            SyncStatus::Error(format!("{e:#}"))
-                        }
-                    },
-                });
-                match rx.recv_timeout(INTERVAL) {
-                    Ok(Msg::Sync) | Err(RecvTimeoutError::Timeout) => {
-                        // several requests while we were busy: one sync is enough
-                        while let Ok(m) = rx.try_recv() {
-                            if matches!(m, Msg::Quit) {
-                                return;
+            .spawn(move || {
+                let mut api = api;
+                loop {
+                    on_status(SyncStatus::Syncing);
+                    on_status(match run_once(&store, &api) {
+                        Ok(()) => SyncStatus::Synced(Local::now()),
+                        Err(e) => match e.downcast_ref::<ApiError>() {
+                            Some(ApiError::Network(m)) => SyncStatus::Offline(m.clone()),
+                            Some(ApiError::Auth) => SyncStatus::AuthFailed,
+                            _ => {
+                                log::warn!("sync failed: {e:#}");
+                                SyncStatus::Error(format!("{e:#}"))
                             }
+                        },
+                    });
+                    let first = match rx.recv_timeout(INTERVAL) {
+                        Ok(m) => m,
+                        Err(RecvTimeoutError::Timeout) => Msg::Sync,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    };
+                    // several requests while we were busy: one sync is enough
+                    for m in std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok()))
+                    {
+                        match m {
+                            Msg::Quit => return,
+                            Msg::SetApi(new) => api = *new,
+                            Msg::Sync => {}
                         }
                     }
-                    Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => return,
                 }
             })
             .expect("cannot start the sync thread");
@@ -117,6 +125,12 @@ impl SyncEngine {
     /// Ask for a sync soon (after a local change, or "Sync now").
     pub fn request(&self) {
         let _ = self.tx.send(Msg::Sync);
+    }
+
+    /// Use another client (a new token) from the next round on, and start that round. The same
+    /// thread keeps going, so two syncs never run at once.
+    pub fn set_api(&self, api: InfomaniakApi) {
+        let _ = self.tx.send(Msg::SetApi(Box::new(api)));
     }
 }
 

@@ -22,8 +22,10 @@ make dev-deps   # apt packages for building Slint on Linux (asks for sudo)
 
 ```
 core/               calendula-core: no UI, testable headless
-  src/config.rs     paths (CALENDULA_DATA_DIR), API base (CALENDULA_API_BASE), token (CALENDULA_TOKEN)
-  src/api.rs        InfomaniakApi (ureq, blocking). ApiError: Network (offline/5xx/429), Auth (401/403), NotFound, Api
+  src/config.rs     paths (CALENDULA_DATA_DIR), API base (CALENDULA_API_BASE)
+  src/secrets.rs    the token: CALENDULA_TOKEN, else keyring (same entry as the Python app), else a 0600
+                    file; a non-default API base never touches the keyring (file in the data folder)
+  src/api.rs        InfomaniakApi (ureq, blocking), check_account() for the account window. ApiError: Network (offline/5xx/429), Auth (401/403), NotFound, Api
   src/model.rs      Calendar, Event, When (Timed/AllDay), from_api / to_api
   src/recur.rs      occurrences() of a series in a date window (rrule crate), end_before() for "this and later"
   src/store.rs      SQLite (rusqlite, bundled): events as JSON + server_raw + dirty/deleted/error flags, revision
@@ -33,6 +35,7 @@ app/                calendula: the Slint UI
   ui/app.slint      main window (toolbar, header + all-day row, time grid, status line, details popup)
   ui/details.slint  the event details card (texts and flags come from details.rs)
   ui/editor.slint   the editor window (a separate window, one at a time)
+  ui/account.slint  "Connect Infomaniak" window (token help, paste, check)
   ui/timegrid.slint day / work week / week grid;  ui/month.slint month grid;  ui/minical.slint mini calendar
   src/week.rs       week layout in hours/days (lanes, all-day rows), one box per occurrence, unit-tested
   src/details.rs    what the details card shows (when text, rule in words, people), unit-tested
@@ -41,15 +44,16 @@ app/                calendula: the Slint UI
   src/minical.rs    mini calendar month grid with ISO week numbers, unit-tested
   src/editor.rs     editor Form: from/to Event, validation, repeat presets, series shift; unit-tested
   src/edit_window.rs  opens EditorWindow and moves values between it and Form
-  src/main.rs       wiring: Store + SyncEngine + AppWindow callbacks
+  src/account.rs    the account window: checks a token off the UI thread, saves or forgets it
+  src/main.rs       wiring: Store + SyncEngine (started / switched / stopped by the token) + AppWindow callbacks
 tools/mock_server.py  fake Infomaniak API (Python + dateutil), copied from the Python repo
 docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 ```
 
 ## Architecture rules
 
-- **Local first.** The UI reads and writes only `Store`. It never calls the API (an account/token check
-  dialog will be the one exception). A change = `store.save_local(...)` + `engine.request()`.
+- **Local first.** The UI reads and writes only `Store`. It never calls the API (the account window's
+  token check is the one exception, on its own thread). A change = `store.save_local(...)` + `engine.request()`.
 - **Store::revision** goes up on every write; cache view data on it.
 - **Threads:** the sync engine runs on its own thread and reports only through its callback. That callback
   must hop to the UI thread with `Weak::upgrade_in_event_loop` / `slint::invoke_from_event_loop`. Never
@@ -81,7 +85,9 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 
 - Data folder is `calendula-rs` (not `calendula`) so this app never opens the Python app's database.
   Rename when this version replaces it, with a migration or a fresh sync.
-- Secrets: never print, log or commit the token.
+- Secrets: never print, log or commit the token. zbus logs raw D-Bus bytes at info: keep it at `warn`.
+- `make run-mock` sets CALENDULA_TOKEN; to try the account window run without it (the mock token is
+  `test-token`). Testing against the mock never writes to the real keyring entry.
 - Debug builds are slow at building Slint views (a view switch ~1 s); judge speed on `make release`
   (~50 ms). The first release build takes ~17 minutes (LTO).
 - Slint's default style differs per OS (fluent / cupertino). `SLINT_STYLE=fluent|material|cupertino|cosmic`
@@ -94,7 +100,7 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
    (`recur::end_before` exists) once there is a popover.
 2. Drag to move/resize, "discard my change" on a refused push, Delete in the editor.
 3. Calendar visibility toggles (sidebar), remember the last view, scroll the grid to now.
-4. Token storage in the OS keyring (`keyring` crate) + account dialog; preferences.
+4. Preferences.
 5. Reminders (notifications), tray, autostart, single instance.
 6. kMeet meetings (POST /1/kmeet/rooms), attendees and invitations, contacts autocomplete.
 7. Packaging: .deb (cargo-deb), Windows installer, macOS .app (signing/notarisation).

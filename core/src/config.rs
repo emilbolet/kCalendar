@@ -1,8 +1,8 @@
-//! Paths, API base URL and token lookup.
+//! Paths and the API base URL. The token: see [`crate::secrets`].
 //!
 //! Environment overrides (used by tests and `make run-mock`):
 //! - `CALENDULA_API_BASE`  API root, default `https://api.infomaniak.com`
-//! - `CALENDULA_TOKEN`     API token (until the keyring backends exist, this is the only source)
+//! - `CALENDULA_TOKEN`     API token, used instead of the saved one (see `secrets`)
 //! - `CALENDULA_DATA_DIR`  folder for the database instead of the per-user default
 
 use std::path::PathBuf;
@@ -19,13 +19,6 @@ pub fn api_base() -> String {
         .unwrap_or_else(|| DEFAULT_API_BASE.to_string())
         .trim_end_matches('/')
         .to_string()
-}
-
-/// The API token, if one is configured. Never log or print it.
-pub fn token() -> Option<String> {
-    std::env::var("CALENDULA_TOKEN")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
 }
 
 pub struct Paths {

@@ -9,7 +9,7 @@ help:
 test:
 	cargo test --workspace
 
-# Against the REAL account: needs CALENDULA_TOKEN in the environment.
+# Against the REAL account: the token from the keyring (or CALENDULA_TOKEN).
 run:
 	cargo run -p calendula
 

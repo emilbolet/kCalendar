@@ -6,6 +6,7 @@ pub mod api;
 pub mod config;
 pub mod model;
 pub mod recur;
+pub mod secrets;
 pub mod store;
 pub mod sync;
 

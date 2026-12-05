@@ -172,3 +172,30 @@ impl InfomaniakApi {
         }
     }
 }
+
+/// The scopes a token needs, as the Infomaniak Manager names them.
+pub const TOKEN_SCOPES: &str = "workspace:calendar, user_info, kmeet";
+
+/// Checks a token the way the account dialog does: the profile and the calendar list. `Ok` is a line
+/// for the user ("Connected as …: 2 calendars found."), `Err` says what is wrong in words.
+pub fn check_account(api: &InfomaniakApi) -> Result<String, String> {
+    let words = |e: ApiError| match e {
+        ApiError::Auth => {
+            format!("Infomaniak refused this token. Check that it has the scopes {TOKEN_SCOPES}.")
+        }
+        ApiError::Network(m) => format!("Could not reach Infomaniak – are you online? ({m})"),
+        e => format!("Unexpected answer from Infomaniak: {e}"),
+    };
+    let profile = api.profile().map_err(words)?;
+    let calendars = api.calendars().map_err(words)?;
+    let who = ["email", "display_name", "login"]
+        .iter()
+        .find_map(|k| profile[*k].as_str().filter(|s| !s.is_empty()))
+        .unwrap_or("your account")
+        .to_string();
+    let n = calendars.len();
+    Ok(format!(
+        "Connected as {who}: {n} calendar{} found.",
+        if n == 1 { "" } else { "s" }
+    ))
+}

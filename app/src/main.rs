@@ -1,6 +1,7 @@
 // No console window on Windows release builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod account;
 mod details;
 mod edit_window;
 mod editor;
@@ -18,6 +19,7 @@ use calendula_core::api::InfomaniakApi;
 use calendula_core::model::Calendar;
 use calendula_core::model::When;
 use calendula_core::recur;
+use calendula_core::secrets::Secrets;
 use calendula_core::store::{Store, StoredEvent};
 use calendula_core::sync::{SyncEngine, SyncStatus};
 use calendula_core::{config, APP_NAME, VERSION};
@@ -253,8 +255,38 @@ fn status_text(s: &SyncStatus) -> String {
     }
 }
 
+const NOT_CONNECTED: &str =
+    "Calendula is not connected to your Infomaniak account yet. Connect it with an API token.";
+const REFUSED: &str =
+    "Infomaniak refused the API token. It may have expired or lack a scope: connect with a new one.";
+
+/// Starts the sync thread. It reports through upgrade_in_event_loop, so the UI is only touched on
+/// its own thread.
+fn start_sync(ui: &AppWindow, store: Arc<Store>, api: InfomaniakApi) -> SyncEngine {
+    let weak = ui.as_weak();
+    SyncEngine::spawn(store, api, move |status| {
+        let text = status_text(&status);
+        let done = !matches!(status, SyncStatus::Syncing);
+        let refused = matches!(status, SyncStatus::AuthFailed);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.set_status(SharedString::from(text));
+            if refused {
+                ui.set_banner(REFUSED.into());
+            } else if done {
+                ui.set_banner("".into());
+            }
+            if done {
+                ui.invoke_data_changed();
+            }
+        });
+    })
+}
+
 fn main() -> Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("info,zbus=warn,tracing=warn"),
+    )
+    .init();
     if std::env::args().any(|a| a == "--version") {
         println!("{APP_NAME} {VERSION}");
         return Ok(());
@@ -277,29 +309,51 @@ fn main() -> Result<()> {
     }));
     refresh(&ui, &mut state.borrow_mut());
 
-    // The sync thread reports through upgrade_in_event_loop, so the UI is only touched on its thread.
-    let engine: Rc<Option<SyncEngine>> = Rc::new(match config::token() {
-        Some(token) => {
-            let weak = ui.as_weak();
-            let api = InfomaniakApi::new(config::api_base(), token);
-            Some(SyncEngine::spawn(store.clone(), api, move |status| {
-                let text = status_text(&status);
-                let done = !matches!(status, SyncStatus::Syncing);
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    ui.set_status(SharedString::from(text));
-                    if done {
-                        ui.invoke_data_changed();
+    // The sync engine runs while there is a token; the account window can start, switch or stop it.
+    let api_base = config::api_base();
+    let secrets = Arc::new(Secrets::for_api(&api_base, &paths.config, &paths.data));
+    let engine: Rc<RefCell<Option<SyncEngine>>> = Rc::new(RefCell::new(None));
+    let use_token: Rc<dyn Fn()> = {
+        let (weak, store, engine, secrets, base) = (
+            ui.as_weak(),
+            store.clone(),
+            engine.clone(),
+            secrets.clone(),
+            api_base.clone(),
+        );
+        Rc::new(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut slot = engine.borrow_mut();
+            match secrets.token() {
+                Some(token) => {
+                    ui.set_banner("".into());
+                    let api = InfomaniakApi::new(base.as_str(), token);
+                    match slot.as_ref() {
+                        Some(running) => running.set_api(api),
+                        None => *slot = Some(start_sync(&ui, store.clone(), api)),
                     }
-                });
-            }))
-        }
-        None => {
-            ui.set_status(
-                "No API token – set CALENDULA_TOKEN (see README). Showing local data only.".into(),
-            );
-            None
+                }
+                None => {
+                    *slot = None;
+                    ui.set_banner(NOT_CONNECTED.into());
+                    ui.set_status("Not connected – showing what is on this computer.".into());
+                }
+            }
+        })
+    };
+    use_token();
+    let account = account::Account::new(secrets.clone(), api_base, use_token.clone());
+    ui.on_account({
+        let account = account.clone();
+        move || {
+            if let Err(e) = account.open() {
+                log::error!("cannot open the account window: {e:#}");
+            }
         }
     });
+    if engine.borrow().is_none() {
+        ui.invoke_account();
+    }
 
     // change what is shown, then redraw; the mini calendar follows the main view
     let navigate = |change: fn(&mut Nav, i32), arg: i32| {
@@ -418,7 +472,7 @@ fn main() -> Result<()> {
             if let Some(ui) = weak.upgrade() {
                 refresh(&ui, &mut s);
             }
-            if let Some(engine) = engine.as_ref() {
+            if let Some(engine) = engine.borrow().as_ref() {
                 engine.request();
             }
         }
@@ -431,7 +485,7 @@ fn main() -> Result<()> {
             if let Some(ui) = weak.upgrade() {
                 refresh(&ui, &mut state.borrow_mut());
             }
-            if let Some(engine) = engine.as_ref() {
+            if let Some(engine) = engine.borrow().as_ref() {
                 engine.request();
             }
         })
@@ -551,7 +605,7 @@ fn main() -> Result<()> {
     });
 
     ui.on_sync_now(move || {
-        if let Some(engine) = engine.as_ref() {
+        if let Some(engine) = engine.borrow().as_ref() {
             engine.request();
         }
     });
