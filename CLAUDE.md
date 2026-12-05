@@ -30,8 +30,10 @@ core/               calendula-core: no UI, testable headless
   src/sync.rs       SyncEngine thread: push dirty rows, pull a window in 28-day chunks, server deletions, merge()
   tests/mock_sync.rs  end-to-end sync against the mock server
 app/                calendula: the Slint UI
-  ui/app.slint      main window (toolbar, header + all-day row, time grid, status line)
-  src/week.rs       week layout in hours/days (lanes, all-day rows), pure and unit-tested
+  ui/app.slint      main window (toolbar, header + all-day row, time grid, status line, details popup)
+  ui/details.slint  the event details card (texts and flags come from details.rs)
+  src/week.rs       week layout in hours/days (lanes, all-day rows), one box per occurrence, unit-tested
+  src/details.rs    what the details card shows (when text, rule in words, people), unit-tested
   src/main.rs       wiring: Store + SyncEngine + AppWindow callbacks
 tools/mock_server.py  fake Infomaniak API (Python + dateutil), copied from the Python repo
 docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
@@ -81,7 +83,8 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 
 1. Recurrence: single-occurrence exceptions (find out the API format first), and the UI for "this and later"
    (`recur::end_before` exists) once there is a popover.
-2. Event details popover, editor dialog, create by double-click, drag to move/resize.
+2. Editor dialog (and an Edit button on the details card), create by double-click, drag to move/resize,
+   "discard my change" on a refused push.
 3. Day / work week / month views, mini calendar, calendar visibility toggles.
 4. Token storage in the OS keyring (`keyring` crate) + account dialog; preferences.
 5. Reminders (notifications), tray, autostart, single instance.

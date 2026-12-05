@@ -1,6 +1,7 @@
 // No console window on Windows release builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod details;
 mod week;
 
 use std::cell::RefCell;
@@ -9,7 +10,10 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use calendula_core::api::InfomaniakApi;
-use calendula_core::store::Store;
+use calendula_core::model::Calendar;
+use calendula_core::model::When;
+use calendula_core::recur;
+use calendula_core::store::{Store, StoredEvent};
 use calendula_core::sync::{SyncEngine, SyncStatus};
 use calendula_core::{config, APP_NAME, VERSION};
 use chrono::{Datelike, Duration, Local, NaiveDate, Timelike};
@@ -22,9 +26,13 @@ const NDAYS: usize = 7;
 struct State {
     store: Arc<Store>,
     week_start: NaiveDate,
+    /// What the boxes show, by the `occ` index Slint gets: (local_id, occurrence).
+    shown: Vec<(i64, When)>,
+    /// The occurrence whose details card is open.
+    selected: Option<(i64, When)>,
 }
 
-fn color((r, g, b): (u8, u8, u8)) -> Color {
+fn color_of((r, g, b): (u8, u8, u8)) -> Color {
     Color::from_rgb_u8(r, g, b)
 }
 
@@ -52,7 +60,7 @@ fn range_title(first: NaiveDate) -> String {
 }
 
 /// Fill the window from the store. UI thread only.
-fn refresh(ui: &AppWindow, state: &State) {
+fn refresh(ui: &AppWindow, state: &mut State) {
     let first = state.week_start;
     let today = Local::now().date_naive();
     let days: Vec<DayHeader> = (0..NDAYS)
@@ -77,10 +85,16 @@ fn refresh(ui: &AppWindow, state: &State) {
     let (timed, allday) = week::layout(&events, &cals, first, NDAYS);
     let rows = allday.iter().map(|a| a.row + 1).max().unwrap_or(0);
 
+    state.shown.clear();
+    let shown = &mut state.shown;
+    let mut index = |id: i64, occ: When| {
+        shown.push((id, occ));
+        shown.len() as i32 - 1
+    };
     let timed: Vec<EventBox> = timed
         .into_iter()
         .map(|b| EventBox {
-            id: b.local_id as i32,
+            occ: index(b.local_id, b.occurrence),
             day: b.day as i32,
             start_h: b.start_h,
             end_h: b.end_h,
@@ -88,21 +102,21 @@ fn refresh(ui: &AppWindow, state: &State) {
             lanes: b.lanes as i32,
             title: b.title.into(),
             subtitle: b.subtitle.into(),
-            color: color(b.color),
-            text_color: color(week::text_on(b.color)),
+            color: color_of(b.color),
+            text_color: color_of(week::text_on(b.color)),
             dirty: b.dirty,
         })
         .collect();
     let allday: Vec<AllDayBox> = allday
         .into_iter()
         .map(|b| AllDayBox {
-            id: b.local_id as i32,
+            occ: index(b.local_id, b.occurrence),
             first_day: b.first_day as i32,
             span: b.span as i32,
             row: b.row as i32,
             title: b.title.into(),
-            color: color(b.color),
-            text_color: color(week::text_on(b.color)),
+            color: color_of(b.color),
+            text_color: color_of(week::text_on(b.color)),
         })
         .collect();
 
@@ -120,6 +134,61 @@ fn refresh(ui: &AppWindow, state: &State) {
     ui.set_events(ModelRc::new(VecModel::from(timed)));
     ui.set_all_day(ModelRc::new(VecModel::from(allday)));
     ui.set_all_day_rows(rows as i32);
+}
+
+/// The details card's data for one occurrence.
+fn card(row: &StoredEvent, occ: &When, cals: &[Calendar]) -> Details {
+    let color = cals
+        .iter()
+        .find(|c| c.id == row.event.calendar_id)
+        .map(|c| week::parse_color(&c.color))
+        .unwrap_or(week::FALLBACK_COLOR);
+    let d = details::details(row, occ, cals, color);
+    let people: Vec<Person> = d
+        .people
+        .into_iter()
+        .map(|p| Person {
+            symbol: p.symbol.into(),
+            name: p.name.into(),
+            note: p.note.into(),
+        })
+        .collect();
+    Details {
+        title: d.title.into(),
+        color: color_of(d.color),
+        when: d.when.into(),
+        repeat: d.repeat.into(),
+        calendar: d.calendar.into(),
+        location: d.location.into(),
+        meet_url: d.meet_url.into(),
+        people: ModelRc::new(VecModel::from(people)),
+        description: d.description.into(),
+        status: d.status.into(),
+        status_is_error: d.status_is_error,
+        can_edit: d.can_edit,
+        recurring: d.recurring,
+        can_end_series_here: d.can_end_series_here,
+    }
+}
+
+/// Delete from the details card: the whole event, or (`this_and_later`) the series from `occ` on,
+/// by ending its rule the day before. Local only; the sync engine pushes it.
+fn delete(store: &Store, id: i64, occ: &When, this_and_later: bool) -> Result<()> {
+    let Some(row) = store.event(id)? else {
+        return Ok(());
+    };
+    let cut = this_and_later
+        .then(|| recur::end_before(&row.event, details::occurrence_day(occ)))
+        .flatten();
+    match cut {
+        Some(rule) => {
+            let mut ev = row.event;
+            ev.rrule = Some(rule);
+            store.save_local(Some(id), &ev)?;
+        }
+        None => store.delete_local(id)?,
+    }
+    Ok(())
 }
 
 fn status_text(s: &SyncStatus) -> String {
@@ -147,32 +216,13 @@ fn main() -> Result<()> {
     let state = Rc::new(RefCell::new(State {
         store: store.clone(),
         week_start: week::monday_of(Local::now().date_naive()),
+        shown: Vec::new(),
+        selected: None,
     }));
-    refresh(&ui, &state.borrow());
-
-    let nav = |delta: Option<i64>| {
-        let (weak, state) = (ui.as_weak(), state.clone());
-        move || {
-            {
-                let mut s = state.borrow_mut();
-                s.week_start = match delta {
-                    Some(d) => s.week_start + Duration::days(d),
-                    None => week::monday_of(Local::now().date_naive()),
-                };
-            }
-            if let Some(ui) = weak.upgrade() {
-                refresh(&ui, &state.borrow());
-            }
-        }
-    };
-    ui.on_previous(nav(Some(-(NDAYS as i64))));
-    ui.on_next(nav(Some(NDAYS as i64)));
-    ui.on_today(nav(None));
-    ui.on_data_changed(nav(Some(0)));
-    ui.on_event_clicked(|id| log::info!("event {id} clicked (details popover: to do)"));
+    refresh(&ui, &mut state.borrow_mut());
 
     // The sync thread reports through upgrade_in_event_loop, so the UI is only touched on its thread.
-    let engine = match config::token() {
+    let engine: Rc<Option<SyncEngine>> = Rc::new(match config::token() {
         Some(token) => {
             let weak = ui.as_weak();
             let api = InfomaniakApi::new(config::api_base(), token);
@@ -193,9 +243,71 @@ fn main() -> Result<()> {
             );
             None
         }
+    });
+
+    let nav = |delta: Option<i64>| {
+        let (weak, state) = (ui.as_weak(), state.clone());
+        move || {
+            let mut s = state.borrow_mut();
+            s.week_start = match delta {
+                Some(d) => s.week_start + Duration::days(d),
+                None => week::monday_of(Local::now().date_naive()),
+            };
+            if let Some(ui) = weak.upgrade() {
+                refresh(&ui, &mut s);
+            }
+        }
     };
+    ui.on_previous(nav(Some(-(NDAYS as i64))));
+    ui.on_next(nav(Some(NDAYS as i64)));
+    ui.on_today(nav(None));
+    ui.on_data_changed(nav(Some(0)));
+
+    ui.on_event_clicked({
+        let (weak, state) = (ui.as_weak(), state.clone());
+        move |occ| {
+            let mut s = state.borrow_mut();
+            s.selected = s.shown.get(occ as usize).cloned();
+            let Some(ui) = weak.upgrade() else { return };
+            let Some((id, when)) = s.selected.clone() else {
+                return;
+            };
+            match (s.store.event(id), s.store.calendars()) {
+                (Ok(Some(row)), Ok(cals)) => ui.set_details(card(&row, &when, &cals)),
+                (Err(e), _) | (_, Err(e)) => log::error!("cannot read event {id}: {e:#}"),
+                (Ok(None), _) => log::warn!("event {id} is gone"),
+            }
+        }
+    });
+
+    ui.on_join_meeting(|url| {
+        if let Err(e) = open::that_detached(url.as_str()) {
+            log::error!("cannot open {url}: {e}");
+        }
+    });
+
+    ui.on_delete_occurrence({
+        let (weak, state, engine) = (ui.as_weak(), state.clone(), engine.clone());
+        move |this_and_later| {
+            let mut s = state.borrow_mut();
+            let Some((id, occ)) = s.selected.take() else {
+                return;
+            };
+            if let Err(e) = delete(&s.store, id, &occ, this_and_later) {
+                log::error!("cannot delete event {id}: {e:#}");
+                return;
+            }
+            if let Some(ui) = weak.upgrade() {
+                refresh(&ui, &mut s);
+            }
+            if let Some(engine) = engine.as_ref() {
+                engine.request();
+            }
+        }
+    });
+
     ui.on_sync_now(move || {
-        if let Some(engine) = &engine {
+        if let Some(engine) = engine.as_ref() {
             engine.request();
         }
     });

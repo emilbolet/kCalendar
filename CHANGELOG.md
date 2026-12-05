@@ -9,3 +9,6 @@
 - Recurring events show every occurrence (expanded locally in the event's own time zone, so they keep
   their wall-clock time across daylight saving). A series deleted on the server is removed here even
   when it started before the sync window.
+- Event details card on click: time, repeat rule, calendar, location, kMeet join button and link,
+  participants and their answers, description, sync state. Delete from it; for a repeating event
+  either all of it or "this and later" (ends the series the day before).

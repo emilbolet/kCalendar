@@ -2,6 +2,9 @@
 // Rust computes all positions in hours/days (app/src/week.rs); this file only turns them into pixels.
 
 import { Button, ScrollView, Palette } from "std-widgets.slint";
+import { DetailsCard, Details, Person } from "details.slint";
+
+export { Details, Person }
 
 export struct DayHeader {
     name: string,
@@ -11,7 +14,8 @@ export struct DayHeader {
 }
 
 export struct EventBox {
-    id: int,
+    // index of the occurrence in Rust's list of what is shown
+    occ: int,
     day: int,
     start-h: float,
     end-h: float,
@@ -25,7 +29,7 @@ export struct EventBox {
 }
 
 export struct AllDayBox {
-    id: int,
+    occ: int,
     first-day: int,
     span: int,
     row: int,
@@ -56,7 +60,12 @@ export component AppWindow inherits Window {
     callback next();
     callback today();
     callback sync-now();
+    // Rust fills `details` for this occurrence; the card then opens beside the clicked box.
     callback event-clicked(int);
+    in property <Details> details;
+    callback join-meeting(string);
+    // false: the whole event (every occurrence); true: this and all later occurrences
+    callback delete-occurrence(bool);
     // Rust asks for a redraw from the store (after a sync); handled on the UI thread
     callback data-changed();
 
@@ -66,6 +75,41 @@ export component AppWindow inherits Window {
     // Grid lines: a faint tint of the text colour, so they stay light in both light and dark.
     property <color> line: Palette.foreground.transparentize(0.88);
     property <color> strong-line: Palette.foreground.transparentize(0.75);
+
+    // where the clicked box is, in window coordinates, for placing the card
+    property <length> anchor-x;
+    property <length> anchor-y;
+    property <length> anchor-w;
+    property <bool> confirm-delete;
+
+    function open-card(occ: int, x: length, y: length, w: length) {
+        root.anchor-x = x;
+        root.anchor-y = y;
+        root.anchor-w = w;
+        root.confirm-delete = false;
+        root.event-clicked(occ);
+        card.show();
+    }
+
+    card := PopupWindow {
+        property <length> gap: 8px;
+        width: 340px;
+        // right of the box, or left of it when there is no room; inside the window vertically
+        x: root.anchor-x + root.anchor-w + self.gap + self.width <= root.width
+            ? root.anchor-x + root.anchor-w + self.gap
+            : max(self.gap, root.anchor-x - self.width - self.gap);
+        y: max(self.gap, min(root.anchor-y, root.height - self.height - self.gap));
+        close-policy: close-on-click-outside;
+
+        DetailsCard {
+            details: root.details;
+            line: root.strong-line;
+            confirm-delete <=> root.confirm-delete;
+            join(url) => { card.close(); root.join-meeting(url); }
+            delete(later) => { card.close(); root.delete-occurrence(later); }
+            dismiss => { card.close(); }
+        }
+    }
 
     forward-focus: keys;
     keys := FocusScope {
@@ -138,7 +182,7 @@ export component AppWindow inherits Window {
                         overflow: elide;
                         vertical-alignment: center;
                     }
-                    TouchArea { clicked => { root.event-clicked(a.id); } }
+                    TouchArea { clicked => { root.open-card(a.occ, self.absolute-position.x, self.absolute-position.y, self.width); } }
                 }
                 Rectangle { y: parent.height - 1px; height: 1px; background: root.strong-line; }
             }
@@ -212,7 +256,7 @@ export component AppWindow inherits Window {
                         opacity: 0.9;
                         overflow: elide;
                     }
-                    TouchArea { clicked => { root.event-clicked(e.id); } }
+                    TouchArea { clicked => { root.open-card(e.occ, self.absolute-position.x, self.absolute-position.y, self.width); } }
                 }
                 if root.now-day >= 0: Rectangle {
                     x: root.gutter + root.now-day * root.col-w;

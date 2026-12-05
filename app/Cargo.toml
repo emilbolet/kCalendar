@@ -13,7 +13,9 @@ anyhow.workspace = true
 log.workspace = true
 env_logger.workspace = true
 chrono.workspace = true
+chrono-tz.workspace = true
 slint.workspace = true
+open.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true

@@ -26,6 +26,8 @@ pub struct TimedBox {
     pub subtitle: String,
     pub color: (u8, u8, u8),
     pub dirty: bool,
+    /// The occurrence this box shows (the event's own `when` unless it repeats).
+    pub occurrence: When,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +38,7 @@ pub struct AllDayBox {
     pub row: usize,
     pub title: String,
     pub color: (u8, u8, u8),
+    pub occurrence: When,
 }
 
 pub fn parse_color(hex: &str) -> (u8, u8, u8) {
@@ -127,6 +130,7 @@ pub fn layout(
                                 subtitle: sub.clone(),
                                 color,
                                 dirty: row.dirty,
+                                occurrence: when.clone(),
                             });
                         }
                     }
@@ -141,6 +145,7 @@ pub fn layout(
                             row: 0,
                             title: title.clone(),
                             color,
+                            occurrence: when.clone(),
                         });
                     }
                 }

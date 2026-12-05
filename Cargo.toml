@@ -26,6 +26,7 @@ ureq = { version = "2", features = ["json"] }
 rrule = "0.14"
 slint = "1"
 slint-build = "1"
+open = "5"
 
 [profile.release]
 lto = "thin"
