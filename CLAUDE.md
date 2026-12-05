@@ -1,0 +1,86 @@
+# Calendula (Rust + Slint)
+
+Cross-platform calendar (Linux, Windows, macOS) that syncs both ways with Infomaniak kSuite Calendar
+through the Infomaniak REST API, works offline, and creates kMeet video meetings. Rust, UI in Slint.
+
+This is a rewrite of the Python app (repo `calendual`: GTK 0.1.x on main, Qt port on its `cross-platform`
+branch). That repo is the reference for behaviour that is already worked out: sync rules, API quirks,
+UI details. Read it, don't copy its structure blindly.
+
+## Commands
+
+```sh
+make test       # cargo test --workspace (unit tests + sync against the mock server)
+make run-mock   # the app against tools/mock_server.py with throw-away data (safe for UI work)
+make run        # against the REAL account: needs CALENDULA_TOKEN
+make lint       # rustfmt --check + clippy -D warnings (CI runs both)
+make release    # optimised build
+make dev-deps   # apt packages for building Slint on Linux (asks for sudo)
+```
+
+## Layout
+
+```
+core/               calendula-core: no UI, testable headless
+  src/config.rs     paths (CALENDULA_DATA_DIR), API base (CALENDULA_API_BASE), token (CALENDULA_TOKEN)
+  src/api.rs        InfomaniakApi (ureq, blocking). ApiError: Network (offline/5xx/429), Auth (401/403), NotFound, Api
+  src/model.rs      Calendar, Event, When (Timed/AllDay), from_api / to_api
+  src/store.rs      SQLite (rusqlite, bundled): events as JSON + server_raw + dirty/deleted/error flags, revision
+  src/sync.rs       SyncEngine thread: push dirty rows, pull a window in 28-day chunks, server deletions, merge()
+  tests/mock_sync.rs  end-to-end sync against the mock server
+app/                calendula: the Slint UI
+  ui/app.slint      main window (toolbar, header + all-day row, time grid, status line)
+  src/week.rs       week layout in hours/days (lanes, all-day rows), pure and unit-tested
+  src/main.rs       wiring: Store + SyncEngine + AppWindow callbacks
+tools/mock_server.py  fake Infomaniak API (Python + dateutil), copied from the Python repo
+docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
+```
+
+## Architecture rules
+
+- **Local first.** The UI reads and writes only `Store`. It never calls the API (an account/token check
+  dialog will be the one exception). A change = `store.save_local(...)` + `engine.request()`.
+- **Store::revision** goes up on every write; cache view data on it.
+- **Threads:** the sync engine runs on its own thread and reports only through its callback. That callback
+  must hop to the UI thread with `Weak::upgrade_in_event_loop` / `slint::invoke_from_event_loop`. Never
+  touch Slint objects from another thread.
+- **Merging:** `sync::merge(local, base, fresh)` is field-wise three-way (base = `server_raw` at the last
+  sync). Local-only fields (`reminder_minutes`) never go to the server. Adding a field to `Event`: decide
+  whether it belongs in `merge`, `to_api`, and `Store::apply_server` (which keeps local-only fields).
+- **Dates:** timed events keep UTC instants + IANA zone; all-day events are `NaiveDate`s with an exclusive
+  end. The API wants wall-clock `"Y-m-d H:i:s"` plus `timezone_start/end`, not UTC or ISO; it answers ISO
+  with offset. The UI works in local naive time.
+- **Preserve unknown server data:** PUT bodies start from the fresh server copy (`to_api(Some(fresh))`),
+  so alarms, attachments, colour, bookable_resource_id survive.
+- **Recurring events:** one row per series; occurrences are expanded locally (not done yet).
+- **Read-only calendars** (`permission` not owner/write): never push to them.
+- Slint: keep pixel maths in `.slint`, logic and layout decisions in Rust (`week.rs`), tested.
+- Colours come from Slint's `Palette`, so light and dark both work. Check both.
+
+## Testing rules
+
+- Never let tests talk to the real Infomaniak API. Use `tools/mock_server.py` (`CALENDULA_API_BASE`,
+  `CALENDULA_TOKEN=test-token`, `CALENDULA_DATA_DIR` in a temp folder).
+- When real API behaviour is learned: `docs/infomaniak-api.md` → `tools/mock_server.py` (make the fake
+  behave like the real thing) → a test that fails → the fix.
+- `make test` and `make lint` must pass before committing.
+- UI changes: run `make run-mock` and look at the result (light and dark).
+
+## Gotchas
+
+- Data folder is `calendula-rs` (not `calendula`) so this app never opens the Python app's database.
+  Rename when this version replaces it, with a migration or a fresh sync.
+- Secrets: never print, log or commit the token.
+- Slint's default style differs per OS (fluent / cupertino). `SLINT_STYLE=fluent|material|cupertino|cosmic`
+  overrides it, **at build time** (`SLINT_STYLE=fluent-dark cargo build` to check dark mode; Cinnamon doesn't
+  report a dark preference to Slint). Rebuild without it afterwards.
+
+## Not done yet (roadmap, roughly in order)
+
+1. Recurrence expansion (`rrule` crate) and "this and later" via UNTIL.
+2. Event details popover, editor dialog, create by double-click, drag to move/resize.
+3. Day / work week / month views, mini calendar, calendar visibility toggles.
+4. Token storage in the OS keyring (`keyring` crate) + account dialog; preferences.
+5. Reminders (notifications), tray, autostart, single instance.
+6. kMeet meetings (POST /1/kmeet/rooms), attendees and invitations, contacts autocomplete.
+7. Packaging: .deb (cargo-deb), Windows installer, macOS .app (signing/notarisation).

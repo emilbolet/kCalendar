@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = ["core", "app"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+authors = ["Emil Bolet"]
+rust-version = "1.82"
+
+[workspace.dependencies]
+calendula-core = { path = "core" }
+anyhow = "1"
+thiserror = "2"
+log = "0.4"
+env_logger = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+directories = "5"
+iana-time-zone = "0.1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+ureq = { version = "2", features = ["json"] }
+slint = "1"
+slint-build = "1"
+
+[profile.release]
+lto = "thin"
+strip = true

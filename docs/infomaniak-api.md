@@ -1,0 +1,94 @@
+# Infomaniak API notes
+
+> Copied from the Python app (repo `calendual`). Names like `normalize_calendar`, `parse_api_datetime`,
+> `Event.to_api` and `calendula --probe` refer to that code; here the equivalents are `Calendar::from_api`,
+> `model::parse_api_datetime` and `Event::to_api` (a probe command does not exist yet).
+
+Base URL: `https://api.infomaniak.com` (override with env `CALENDULA_API_BASE`).
+Auth: `Authorization: Bearer <token>`. Token scopes: `workspace:calendar`, `user_info`, `kmeet`.
+Token guide: https://faq.infomaniak.com/2582
+
+Sources: Infomaniak's own calendar client (github.com/Infomaniak/mcp-server-calendar,
+`src/calendar-client.ts`), the kMeet "Plan a conference" docs
+(developer.infomaniak.com/docs/api/post/1/kmeet/rooms), and notes in github.com/nikube/kmeet.
+
+Responses are wrapped: `{"result": "success", "data": ...}`. Errors:
+`{"result": "error", "error": {"code", "description"}}`.
+
+## Endpoints used
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/2/profile` | `data.email`, `data.display_name`, `data.preferences.timezone.name` |
+| GET | `/1/calendar/pim/calendar` | `data.calendars[]` with `id`, `default`, … |
+| GET | `/1/calendar/pim/event?calendar_id=&from=&to=` | from/to = wall clock in profile tz, `Y-m-d H:i:s` |
+| GET | `/1/calendar/pim/event/{id}` | single event |
+| POST | `/1/calendar/pim/event` | create, returns `data.id` |
+| PUT | `/1/calendar/pim/event/{id}` | full update (send all fields, see `Event.to_api`) |
+| DELETE | `/1/calendar/pim/event/{id}?calendar_id=` | body `{"notifyAttendees": true, "imip_request": true}` to notify |
+| GET | `/1/calendar/pim/contact/all?with=emails` | `data[]` with `id`, `name`, `emails[]` |
+| POST | `/1/kmeet/rooms` | creates room + calendar event. Returns `hostname`, `name` (room URL = `https://{hostname}/{name}`), `event_id` |
+
+There is no DELETE for kMeet rooms: delete the calendar event instead.
+
+## Event fields (create/update body)
+
+`calendar_id` (int), `title`, `description`, `start`, `end` (`Y-m-d H:i:s` wall clock),
+`timezone_start`, `timezone_end`, `fullday` (bool, all-day uses `00:00:00` and an exclusive end), `freebusy` (`busy`),
+`type` (`event`), `rrule` (RFC 5545 without `RRULE:`; `""` removes it), `location`, `meet_room_url`,
+`attendees[]` (`className: "Attendee"`, `address`, `name`, `state`, `organizer`, optional `contactId`),
+`notifyAttendees`. Update only: `id`, `private`, `color`, `alarms`, `attachments`,
+`bookable_resource_id`, `parent_updated: false`, `imip_request: false`.
+
+Attendee `state`: `ACCEPTED`, `DECLINED`, `TENTATIVE`, `NEEDS-ACTION`. The organizer is added automatically
+(like the web app does).
+
+## kMeet room body
+
+`calendar_id`, `starting_at`, `ending_at` (wall clock in `timezone`, **not** UTC), `timezone`, `hostname`
+(`kmeet.infomaniak.com`), `title`, `options{subject, start_audio_muted, enable_recording,
+enable_moderator_video, start_audio_only, lobby_enabled, password_enabled, e2ee_enabled}`.
+A room can also be just a URL: `https://kmeet.infomaniak.com/<unique-id>` (no API call, no options).
+
+## Seen in a real probe (2026-12-03)
+
+- `GET /2/profile`: has `email`, `display_name`, `first_name`, `last_name`, `id` and
+  `preferences.timezone{id, name, gmt}` (`gmt` like `"01:00"`). `preferences.language.locale` (`en_GB`).
+- `GET /1/calendar/pim/calendar`: each calendar has `id` (int), `name`, `color` (`"#rrggbb"` with `#`),
+  `default` (bool), `permission` (`"owner"` for your own, `"read"` for a read-only one), `ctag` (int),
+  `uuid`, `is_shared`, `displayed`, `activated`, `bookable_resource_id`. `normalize_calendar` handles these.
+  Suggested/public calendars (e.g. national holidays) show up in the list with `user_id: -1`,
+  `permission: "read"`, `is_suggested: true`, `country`. Read-only means the app must not push to them.
+- `GET /1/calendar/pim/contact/all?with=emails`: works and returns a list.
+- **Event list range limit.** `GET /1/calendar/pim/event?calendar_id=&from=&to=` answers
+  `422 {"error": {"code": "validation_failed", "description": "Validation failed"}}` (no field details) when the
+  range is too long. 7 and 31 days worked; 92 and 180 days failed. The exact limit is unknown (it may be
+  "one month"), so the sync asks for 28-day chunks (`CHUNK_DAYS`).
+- **`from`/`to` must be exactly `Y-m-d H:i:s`.** `2026-12-03T00:00:00` and `2026-12-03` are refused with
+  `422` and `error.errors[]` items `{"code": "validation_rule_date_format", "description": "The from field must
+  match the format Y-m-d H:i:s.", "context": {"attribute": "from"}}`.
+- **Dates in answers are ISO 8601 with offset**: `"start": "2026-12-03T11:30:00+01:00"`, plus
+  `timezone_start`/`timezone_end` and `timezone`. The event's zone can differ from the profile's
+  (events in `Europe/Zurich`, profile `Europe/Copenhagen`). `parse_api_datetime` handles this.
+- **The list does not include `attendees` (and no `organizer`)**; `GET /1/calendar/pim/event/{id}` does.
+  Attendees look like `{"address", "name" (may be null), "organizer": bool, "state": "ACCEPTED",
+  "optional": bool, "user_id"}`. So the sync fetches each new or changed event with GET.
+  `description` is in the list (`""`). `location` is `""` in the list but `null` from GET.
+- Other event fields seen: `type`, `alarms` (`[]`), `fullday`, `private`, `freebusy` (`busy`/`free`),
+  `rrule` (`null` when not repeating), `rrule_hr`, `recurrence_id`, `recurrence_original_start_date`,
+  `recurrence_exceptions` (`[]`), `specific_oc`, `parent_id`, `parent_updated`, `imip_request`,
+  `has_video_conference_link`, `meet_room_url` (`https://kmeet.infomaniak.com/xxxx-xxxx-xxxx-xxxx`),
+  `external_meet_room_urls[]`, `color`, `attachments`, `has_attachments`, `bookable_resource_id`,
+  `sequence`, `status`, `done`, `progress`, `event_poll_id`, `scheduled_absence_uuid`, `created_at`,
+  `updated_at`.
+
+## Unverified (assumptions in the code, confirm with `calendula --probe`)
+
+- The exact largest `from`–`to` range (between 31 and 92 days).
+- Whether the calendar list is `data.calendars[]` or `data[]` (`api.calendars` accepts both).
+- Whether the list endpoint expands recurring events (same `id` repeated) or returns the master once.
+  Both are handled: recurring items are re-fetched with GET for the master.
+- How single-occurrence exceptions / EXDATE are represented. Likely `recurrence_exceptions[]`,
+  `recurrence_id` / `parent_id` / `specific_oc` (fields exist, all empty in the probe). The code reads
+  `exdates`, which the API does not seem to have.
+- `alarms` format (`[]` in the probe; preserved as-is, not interpreted).

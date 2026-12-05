@@ -1,0 +1,312 @@
+//! The sync engine: a background thread that pushes local changes, pulls a window of events, notices
+//! server-side deletions and merges concurrent edits field by field. It reports through a callback; the
+//! app turns that into a UI update on the UI thread (never touch the UI from here).
+
+use std::collections::HashSet;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use anyhow::Result;
+use chrono::{DateTime, Local, NaiveDate};
+use serde_json::Value;
+
+use crate::api::{ApiError, InfomaniakApi};
+use crate::model::{local_timezone, Event, When};
+use crate::store::{Store, StoredEvent};
+
+/// The API refuses long ranges (31 days worked, 92 did not), so the window is fetched in chunks.
+pub const CHUNK_DAYS: i64 = 28;
+pub const PAST_DAYS: i64 = 56;
+pub const FUTURE_DAYS: i64 = 365;
+/// Background sync interval when nothing asks for one.
+pub const INTERVAL: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SyncStatus {
+    Syncing,
+    Synced(DateTime<Local>),
+    Offline(String),
+    AuthFailed,
+    Error(String),
+}
+
+/// Field-wise three-way merge: a field changed locally (local != base) wins, otherwise the server's
+/// fresh value is taken. Local-only fields always come from `local`.
+pub fn merge(local: &Event, base: &Event, fresh: &Event) -> Event {
+    let mut out = fresh.clone();
+    macro_rules! take_local_if_changed {
+        ($($f:ident),*) => {$( if local.$f != base.$f { out.$f = local.$f.clone(); } )*};
+    }
+    take_local_if_changed!(
+        calendar_id,
+        title,
+        description,
+        location,
+        when,
+        rrule,
+        meet_url,
+        attendees
+    );
+    out.reminder_minutes = local.reminder_minutes;
+    out.server_id = fresh.server_id.or(local.server_id);
+    out
+}
+
+fn start_date(ev: &Event) -> NaiveDate {
+    match &ev.when {
+        When::Timed { start, .. } => start.with_timezone(&Local).date_naive(),
+        When::AllDay { start, .. } => *start,
+    }
+}
+
+enum Msg {
+    Sync,
+    Quit,
+}
+
+pub struct SyncEngine {
+    tx: Sender<Msg>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl SyncEngine {
+    /// Starts the thread and a first sync right away.
+    pub fn spawn(
+        store: Arc<Store>,
+        api: InfomaniakApi,
+        on_status: impl Fn(SyncStatus) + Send + 'static,
+    ) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("sync".into())
+            .spawn(move || loop {
+                on_status(SyncStatus::Syncing);
+                on_status(match run_once(&store, &api) {
+                    Ok(()) => SyncStatus::Synced(Local::now()),
+                    Err(e) => match e.downcast_ref::<ApiError>() {
+                        Some(ApiError::Network(m)) => SyncStatus::Offline(m.clone()),
+                        Some(ApiError::Auth) => SyncStatus::AuthFailed,
+                        _ => {
+                            log::warn!("sync failed: {e:#}");
+                            SyncStatus::Error(format!("{e:#}"))
+                        }
+                    },
+                });
+                match rx.recv_timeout(INTERVAL) {
+                    Ok(Msg::Sync) | Err(RecvTimeoutError::Timeout) => {
+                        // several requests while we were busy: one sync is enough
+                        while let Ok(m) = rx.try_recv() {
+                            if matches!(m, Msg::Quit) {
+                                return;
+                            }
+                        }
+                    }
+                    Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => return,
+                }
+            })
+            .expect("cannot start the sync thread");
+        Self {
+            tx,
+            thread: Some(thread),
+        }
+    }
+
+    /// Ask for a sync soon (after a local change, or "Sync now").
+    pub fn request(&self) {
+        let _ = self.tx.send(Msg::Sync);
+    }
+}
+
+impl Drop for SyncEngine {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Msg::Quit);
+        // Do not wait for a slow request on quit: the thread ends after it.
+        drop(self.thread.take());
+    }
+}
+
+/// One full round: push, then pull.
+pub fn run_once(store: &Store, api: &InfomaniakApi) -> Result<()> {
+    push(store, api)?;
+    pull(store, api)
+}
+
+/// Network and auth errors abort the round (try again later); other API errors are stored on the row
+/// and the next row is tried.
+fn push(store: &Store, api: &InfomaniakApi) -> Result<()> {
+    let read_only: HashSet<i64> = store
+        .calendars()?
+        .iter()
+        .filter(|c| c.read_only)
+        .map(|c| c.id)
+        .collect();
+    for row in store.dirty_events()? {
+        if read_only.contains(&row.event.calendar_id) {
+            store.mark_error(row.local_id, "This calendar is read-only")?;
+            continue;
+        }
+        match push_one(store, api, &row) {
+            Ok(()) => {}
+            Err(e) => match e.downcast_ref::<ApiError>() {
+                Some(ApiError::Network(_)) | Some(ApiError::Auth) => return Err(e),
+                _ => store.mark_error(row.local_id, &format!("{e:#}"))?,
+            },
+        }
+    }
+    Ok(())
+}
+
+fn push_one(store: &Store, api: &InfomaniakApi, row: &StoredEvent) -> Result<()> {
+    let ev = &row.event;
+    if row.deleted {
+        if let Some(id) = ev.server_id {
+            api.delete_event(id, ev.calendar_id, !ev.attendees.is_empty())?;
+        }
+        return store.forget(row.local_id);
+    }
+    let fresh = match ev.server_id {
+        Some(id) => match api.event(id) {
+            Ok(v) => Some(v),
+            Err(ApiError::NotFound) => None, // deleted on the server while edited here: create it again
+            Err(e) => return Err(e.into()),
+        },
+        None => None,
+    };
+    match fresh {
+        Some(fresh_raw) => {
+            let fresh_ev = Event::from_api(&fresh_raw)?;
+            let merged = match row.server_raw.as_ref().map(Event::from_api).transpose()? {
+                Some(base) => merge(ev, &base, &fresh_ev),
+                None => ev.clone(),
+            };
+            let body = merged.to_api(Some(&fresh_raw))?;
+            api.update_event(fresh_ev.server_id.unwrap_or_default(), &body)?;
+            store.mark_pushed(row.local_id, &merged, &body)
+        }
+        None => {
+            let mut new = ev.clone();
+            new.server_id = None;
+            let id = api.create_event(&new.to_api(None)?)?;
+            new.server_id = Some(id);
+            let raw = api
+                .event(id)
+                .unwrap_or_else(|_| new.to_api(None).unwrap_or(Value::Null));
+            store.mark_pushed(row.local_id, &new, &raw)
+        }
+    }
+}
+
+fn pull(store: &Store, api: &InfomaniakApi) -> Result<()> {
+    let cals: Vec<_> = api
+        .calendars()?
+        .iter()
+        .filter_map(|v| crate::model::Calendar::from_api(v).ok())
+        .collect();
+    store.replace_calendars(&cals)?;
+
+    let tz = api
+        .profile()
+        .ok()
+        .and_then(|p| {
+            p["preferences"]["timezone"]["name"]
+                .as_str()
+                .map(str::to_string)
+        })
+        .unwrap_or_else(local_timezone);
+    log::debug!("profile time zone {tz}");
+    let today = Local::now().date_naive();
+    let first = today - chrono::Duration::days(PAST_DAYS);
+    let last = today + chrono::Duration::days(FUTURE_DAYS);
+
+    for cal in &cals {
+        let mut seen: HashSet<i64> = HashSet::new();
+        let mut from = first;
+        while from < last {
+            let to = (from + chrono::Duration::days(CHUNK_DAYS)).min(last);
+            let fmt = |d: NaiveDate| format!("{} 00:00:00", d.format("%Y-%m-%d"));
+            for item in api.events(cal.id, &fmt(from), &fmt(to))? {
+                let Some(id) = item["id"].as_i64() else {
+                    continue;
+                };
+                // recurring events come once per occurrence with the same id
+                if !seen.insert(id) {
+                    continue;
+                }
+                let known = store.by_server_id(id)?;
+                let unchanged = known
+                    .as_ref()
+                    .and_then(|k| k.server_raw.as_ref())
+                    .is_some_and(|raw| {
+                        !item["updated_at"].is_null() && raw["updated_at"] == item["updated_at"]
+                    });
+                if unchanged {
+                    continue;
+                }
+                // the list has no attendees and gives occurrences, not the series: fetch the event
+                let full = match api.event(id) {
+                    Ok(v) => v,
+                    Err(ApiError::NotFound) => continue,
+                    Err(e) => return Err(e.into()),
+                };
+                match Event::from_api(&full) {
+                    Ok(ev) => store.apply_server(&ev, &full)?,
+                    Err(e) => log::warn!("skipping event {id}: {e:#}"),
+                }
+            }
+            from = to;
+        }
+        // gone from the server: clean rows inside the window that the server no longer lists
+        for row in store.synced_events(cal.id)? {
+            let sid = row.event.server_id.unwrap_or_default();
+            let d = start_date(&row.event);
+            if !row.dirty && !seen.contains(&sid) && d >= first && d < last {
+                store.forget(row.local_id)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+
+    fn ev(title: &str, location: &str) -> Event {
+        Event {
+            server_id: Some(1),
+            calendar_id: 101,
+            title: title.into(),
+            description: String::new(),
+            location: location.into(),
+            when: When::Timed {
+                start: Utc.with_ymd_and_hms(2026, 12, 3, 15, 0, 0).unwrap(),
+                end: Utc.with_ymd_and_hms(2026, 12, 3, 16, 0, 0).unwrap(),
+                tz: "Europe/Copenhagen".into(),
+            },
+            rrule: None,
+            meet_url: None,
+            attendees: vec![],
+            reminder_minutes: None,
+        }
+    }
+
+    #[test]
+    fn merge_keeps_both_sides_changes() {
+        let base = ev("Dentist", "Room 1");
+        let local = ev("Dentist (moved)", "Room 1");
+        let fresh = ev("Dentist", "Room 2");
+        let m = merge(&local, &base, &fresh);
+        assert_eq!(m.title, "Dentist (moved)");
+        assert_eq!(m.location, "Room 2");
+    }
+
+    #[test]
+    fn merge_local_wins_on_conflict() {
+        let base = ev("A", "");
+        let m = merge(&ev("Local", ""), &base, &ev("Server", ""));
+        assert_eq!(m.title, "Local");
+    }
+}

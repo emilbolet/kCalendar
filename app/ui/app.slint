@@ -1,0 +1,242 @@
+// Calendula main window: toolbar, week header with all-day row, scrollable time grid.
+// Rust computes all positions in hours/days (app/src/week.rs); this file only turns them into pixels.
+
+import { Button, ScrollView, Palette } from "std-widgets.slint";
+
+export struct DayHeader {
+    name: string,
+    number: string,
+    today: bool,
+    weekend: bool,
+}
+
+export struct EventBox {
+    id: int,
+    day: int,
+    start-h: float,
+    end-h: float,
+    lane: int,
+    lanes: int,
+    title: string,
+    subtitle: string,
+    color: color,
+    text-color: color,
+    dirty: bool,
+}
+
+export struct AllDayBox {
+    id: int,
+    first-day: int,
+    span: int,
+    row: int,
+    title: string,
+    color: color,
+    text-color: color,
+}
+
+export component AppWindow inherits Window {
+    title: "Calendula";
+    icon: @image-url("calendula.svg");
+    preferred-width: 1200px;
+    preferred-height: 800px;
+    min-width: 640px;
+    min-height: 420px;
+
+    in property <string> range-title;
+    in property <string> status;
+    in property <[DayHeader]> days;
+    in property <[EventBox]> events;
+    in property <[AllDayBox]> all-day;
+    in property <int> all-day-rows: 0;
+    // day index of "now" in the shown week, -1 if not shown; hour as a fraction
+    in property <int> now-day: -1;
+    in property <float> now-h: 0;
+
+    callback previous();
+    callback next();
+    callback today();
+    callback sync-now();
+    callback event-clicked(int);
+    // Rust asks for a redraw from the store (after a sync); handled on the UI thread
+    callback data-changed();
+
+    property <length> hour-height: 46px;
+    property <length> gutter: 56px;
+    property <length> col-w: (grid.visible-width - root.gutter) / max(1, root.days.length);
+    // Grid lines: a faint tint of the text colour, so they stay light in both light and dark.
+    property <color> line: Palette.foreground.transparentize(0.88);
+    property <color> strong-line: Palette.foreground.transparentize(0.75);
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow) { root.previous(); return accept; }
+            if (event.text == Key.RightArrow) { root.next(); return accept; }
+            if (event.text == "t") { root.today(); return accept; }
+            reject
+        }
+
+        VerticalLayout {
+            // -- toolbar ----------------------------------------------------------------------
+            HorizontalLayout {
+                padding: 6px;
+                spacing: 6px;
+                Button { text: "‹"; clicked => { root.previous(); } }
+                Button { text: "Today"; clicked => { root.today(); } }
+                Button { text: "›"; clicked => { root.next(); } }
+                Text {
+                    text: root.range-title;
+                    font-weight: 700;
+                    font-size: 15px;
+                    color: Palette.foreground;
+                    horizontal-stretch: 1;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                Button { text: "Sync now"; clicked => { root.sync-now(); } }
+            }
+
+            // -- day names and all-day events ---------------------------------------------------
+            header := Rectangle {
+                height: 42px + max(1, root.all-day-rows) * 22px;
+                for d[i] in root.days: Rectangle {
+                    x: root.gutter + i * root.col-w;
+                    width: root.col-w;
+                    background: d.weekend ? Palette.alternate-background : transparent;
+                    Rectangle { x: 0; width: 1px; background: root.line; }
+                    Text {
+                        x: 8px;
+                        y: 6px;
+                        text: d.name + " " + d.number;
+                        font-size: 13px;
+                        font-weight: d.today ? 700 : 400;
+                        color: d.today ? Palette.accent-background : Palette.foreground;
+                    }
+                }
+                Text {
+                    x: 4px;
+                    y: 46px;
+                    text: "all-day";
+                    font-size: 10px;
+                    color: Palette.foreground;
+                    opacity: 0.6;
+                }
+                for a in root.all-day: Rectangle {
+                    x: root.gutter + a.first-day * root.col-w + 2px;
+                    y: 40px + a.row * 22px;
+                    width: a.span * root.col-w - 4px;
+                    height: 20px;
+                    border-radius: 4px;
+                    background: a.color;
+                    Text {
+                        x: 6px;
+                        width: parent.width - 10px;
+                        text: a.title;
+                        color: a.text-color;
+                        font-size: 12px;
+                        font-weight: 700;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                    TouchArea { clicked => { root.event-clicked(a.id); } }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: root.strong-line; }
+            }
+
+            // -- time grid --------------------------------------------------------------------
+            grid := ScrollView {
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+                content-height: 24 * root.hour-height;
+                init => { self.content-y = -7 * root.hour-height; }
+
+                for d[i] in root.days: Rectangle {
+                    x: root.gutter + i * root.col-w;
+                    y: 0;
+                    width: root.col-w;
+                    height: 24 * root.hour-height;
+                    background: d.weekend ? Palette.alternate-background : transparent;
+                    Rectangle { x: 0; width: 1px; background: root.line; }
+                }
+                for h in 24: Rectangle {
+                    x: 0;
+                    y: h * root.hour-height;
+                    width: grid.visible-width;
+                    height: root.hour-height;
+                    Rectangle { x: root.gutter; y: 0; height: 1px; background: root.line; }
+                    Text {
+                        x: 6px;
+                        y: 2px;
+                        text: (h < 10 ? "0" : "") + h + ":00";
+                        font-size: 11px;
+                        color: Palette.foreground;
+                        opacity: 0.6;
+                    }
+                }
+                for e in root.events: box := Rectangle {
+                    property <length> lane-w: (root.col-w - 6px) / e.lanes;
+                    property <bool> show-sub: self.height >= 38px;
+                    x: root.gutter + e.day * root.col-w + 2px + e.lane * self.lane-w;
+                    y: e.start-h * root.hour-height + 1px;
+                    width: self.lane-w - 2px;
+                    height: max(20px, (e.end-h - e.start-h) * root.hour-height - 2px);
+                    border-radius: 5px;
+                    background: e.color;
+                    opacity: e.dirty ? 0.7 : 1.0;
+                    clip: true;
+                    // whole box for the title, minus the time line at the bottom when it fits
+                    Rectangle {
+                        x: 5px;
+                        y: 3px;
+                        width: parent.width - 9px;
+                        height: parent.height - 6px - (box.show-sub ? 16px : 0px);
+                        clip: true;
+                        Text {
+                            y: 0;
+                            width: parent.width;
+                            text: e.title;
+                            color: e.text-color;
+                            font-size: 12px;
+                            font-weight: 700;
+                            wrap: word-wrap;
+                            vertical-alignment: top;
+                        }
+                    }
+                    if box.show-sub: Text {
+                        x: 5px;
+                        y: parent.height - 18px;
+                        width: parent.width - 9px;
+                        text: e.subtitle;
+                        color: e.text-color;
+                        font-size: 11px;
+                        opacity: 0.9;
+                        overflow: elide;
+                    }
+                    TouchArea { clicked => { root.event-clicked(e.id); } }
+                }
+                if root.now-day >= 0: Rectangle {
+                    x: root.gutter + root.now-day * root.col-w;
+                    y: root.now-h * root.hour-height - 1px;
+                    width: root.col-w;
+                    height: 2px;
+                    background: #e01b24;
+                }
+            }
+
+            // -- status line ------------------------------------------------------------------
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-top: 3px;
+                padding-bottom: 3px;
+                Text {
+                    text: root.status;
+                    font-size: 12px;
+                    color: Palette.foreground;
+                    opacity: 0.75;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}

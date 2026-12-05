@@ -1,0 +1,174 @@
+//! Blocking client for the Infomaniak REST API (see docs/infomaniak-api.md). Only the sync thread and
+//! the account check use it; the UI never does.
+
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    /// Offline, timeout, 5xx or 429: try again later, keep local changes.
+    #[error("network problem: {0}")]
+    Network(String),
+    /// 401/403: the token is wrong, expired or lacks a scope.
+    #[error("the API token was refused")]
+    Auth,
+    #[error("not found")]
+    NotFound,
+    #[error("API error {status}: {message}")]
+    Api { status: u16, message: String },
+}
+
+pub type ApiResult<T> = Result<T, ApiError>;
+
+pub struct InfomaniakApi {
+    base: String,
+    token: String,
+    agent: ureq::Agent,
+}
+
+/// `{"result": "error", "error": {"description": ...}}` → a short message.
+fn describe(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            let err = &v["error"];
+            let mut msg = err["description"].as_str()?.to_string();
+            if let Some(items) = err["errors"].as_array() {
+                for i in items.iter().filter_map(|i| i["description"].as_str()) {
+                    msg.push(' ');
+                    msg.push_str(i);
+                }
+            }
+            Some(msg)
+        })
+        .unwrap_or_else(|| body.chars().take(200).collect())
+}
+
+impl InfomaniakApi {
+    pub fn new(base: impl Into<String>, token: impl Into<String>) -> Self {
+        let agent = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(30))
+            .user_agent(concat!("Calendula/", env!("CARGO_PKG_VERSION")))
+            .build();
+        Self {
+            base: base.into().trim_end_matches('/').to_string(),
+            token: token.into(),
+            agent,
+        }
+    }
+
+    fn call(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+    ) -> ApiResult<Value> {
+        let mut req = self
+            .agent
+            .request(method, &format!("{}{}", self.base, path))
+            .set("Authorization", &format!("Bearer {}", self.token))
+            .set("Accept", "application/json");
+        for (k, v) in query {
+            req = req.query(k, v);
+        }
+        let resp = match body {
+            Some(b) => req.send_json(b),
+            None => req.call(),
+        };
+        match resp {
+            Ok(r) => {
+                let v: Value = r
+                    .into_json()
+                    .map_err(|e| ApiError::Network(format!("bad answer: {e}")))?;
+                if v["result"] == "error" {
+                    return Err(ApiError::Api {
+                        status: 200,
+                        message: describe(&v.to_string()),
+                    });
+                }
+                Ok(v.get("data").cloned().unwrap_or(Value::Null))
+            }
+            Err(ureq::Error::Status(code, r)) => {
+                let body = r.into_string().unwrap_or_default();
+                Err(match code {
+                    401 | 403 => ApiError::Auth,
+                    404 => ApiError::NotFound,
+                    429 | 500..=599 => ApiError::Network(format!("HTTP {code}")),
+                    _ => ApiError::Api {
+                        status: code,
+                        message: describe(&body),
+                    },
+                })
+            }
+            Err(ureq::Error::Transport(t)) => Err(ApiError::Network(t.to_string())),
+        }
+    }
+
+    pub fn profile(&self) -> ApiResult<Value> {
+        self.call("GET", "/2/profile", &[], None)
+    }
+
+    /// The calendar list is `data.calendars[]` in the docs; accept a bare `data[]` too.
+    pub fn calendars(&self) -> ApiResult<Vec<Value>> {
+        let data = self.call("GET", "/1/calendar/pim/calendar", &[], None)?;
+        let list = data.get("calendars").unwrap_or(&data);
+        Ok(list.as_array().cloned().unwrap_or_default())
+    }
+
+    /// Events in `[from, to)`; both wall clock `Y-m-d H:i:s` in the profile's zone. The API refuses
+    /// ranges longer than about a month, so callers ask in chunks (`sync::CHUNK_DAYS`).
+    pub fn events(&self, calendar_id: i64, from: &str, to: &str) -> ApiResult<Vec<Value>> {
+        let id = calendar_id.to_string();
+        let data = self.call(
+            "GET",
+            "/1/calendar/pim/event",
+            &[("calendar_id", &id), ("from", from), ("to", to)],
+            None,
+        )?;
+        let list = data.get("events").unwrap_or(&data);
+        Ok(list.as_array().cloned().unwrap_or_default())
+    }
+
+    /// One event, with attendees (the list leaves them out).
+    pub fn event(&self, id: i64) -> ApiResult<Value> {
+        self.call("GET", &format!("/1/calendar/pim/event/{id}"), &[], None)
+    }
+
+    /// Returns the new server id.
+    pub fn create_event(&self, body: &Value) -> ApiResult<i64> {
+        let data = self.call("POST", "/1/calendar/pim/event", &[], Some(body))?;
+        data["id"]
+            .as_i64()
+            .or_else(|| data.as_i64())
+            .ok_or_else(|| ApiError::Api {
+                status: 200,
+                message: "create answered without an id".into(),
+            })
+    }
+
+    pub fn update_event(&self, id: i64, body: &Value) -> ApiResult<()> {
+        self.call(
+            "PUT",
+            &format!("/1/calendar/pim/event/{id}"),
+            &[],
+            Some(body),
+        )
+        .map(|_| ())
+    }
+
+    pub fn delete_event(&self, id: i64, calendar_id: i64, notify: bool) -> ApiResult<()> {
+        let cal = calendar_id.to_string();
+        let body = json!({"notifyAttendees": notify, "imip_request": notify});
+        match self.call(
+            "DELETE",
+            &format!("/1/calendar/pim/event/{id}"),
+            &[("calendar_id", &cal)],
+            Some(&body),
+        ) {
+            Ok(_) | Err(ApiError::NotFound) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+}
