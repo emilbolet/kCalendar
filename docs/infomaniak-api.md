@@ -59,6 +59,11 @@ A room can also be just a URL: `https://kmeet.infomaniak.com/<unique-id>` (no AP
   `uuid`, `is_shared`, `displayed`, `activated`, `bookable_resource_id`. `normalize_calendar` handles these.
   Suggested/public calendars (e.g. national holidays) show up in the list with `user_id: -1`,
   `permission: "read"`, `is_suggested: true`, `country`. Read-only means the app must not push to them.
+- **The event list of a suggested holiday calendar fails** (seen 2026-12-05): `GET /1/calendar/pim/event`
+  with the `calendar_id` of `PUBLIC_HOLIDAYS | suggested-locations-CH` answers `500 {"error": {"description":
+  "An unexpected error occurred"}}` for every range tried (1 day to 28 days). Own calendars list fine.
+  The sync skips a read-only calendar that cannot be listed and says so in the status line; the mock's
+  calendar 103 does the same. How the web app gets the holidays is not known yet.
 - `GET /1/calendar/pim/contact/all?with=emails`: works and returns a list.
 - **Event list range limit.** `GET /1/calendar/pim/event?calendar_id=&from=&to=` answers
   `422 {"error": {"code": "validation_failed", "description": "Validation failed"}}` (no field details) when the

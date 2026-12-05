@@ -24,6 +24,18 @@ pub struct Calendar {
 }
 
 impl Calendar {
+    /// The name to show. Suggested public-holiday calendars are named like
+    /// `PUBLIC_HOLIDAYS | suggested-locations-CH`: shown as "Public holidays (CH)".
+    pub fn display_name(&self) -> String {
+        match self.name.strip_prefix("PUBLIC_HOLIDAYS") {
+            Some(rest) => match rest.rsplit_once('-').map(|(_, c)| c.trim()) {
+                Some(c) if !c.is_empty() && c.len() <= 3 => format!("Public holidays ({c})"),
+                _ => "Public holidays".to_string(),
+            },
+            None => self.name.clone(),
+        }
+    }
+
     pub fn from_api(v: &Value) -> Result<Self> {
         let id = v["id"]
             .as_i64()
@@ -247,6 +259,23 @@ impl Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_display_names() {
+        let cal = |name: &str| Calendar {
+            id: 1,
+            name: name.into(),
+            color: String::new(),
+            is_default: false,
+            read_only: true,
+        };
+        assert_eq!(
+            cal("PUBLIC_HOLIDAYS | suggested-locations-CH").display_name(),
+            "Public holidays (CH)"
+        );
+        assert_eq!(cal("PUBLIC_HOLIDAYS").display_name(), "Public holidays");
+        assert_eq!(cal("Work").display_name(), "Work");
+    }
 
     fn sample() -> Value {
         json!({

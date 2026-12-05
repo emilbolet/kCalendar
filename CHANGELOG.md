@@ -16,6 +16,8 @@
   or a custom rule ending never / on a date / after a number of times, location, notes. Opened from
   the card's Edit button, by double-click on an empty slot, the New event button or the N key.
   Editing one occurrence of a series moves the whole series by as much.
+- A read-only calendar that Infomaniak cannot list (the suggested public-holiday calendar answers
+  HTTP 500) no longer stops the sync of the others; the status line names it.
 - "Connect Infomaniak" window: how to make a token, paste it, checked against the API before it is
   saved. The token is kept in the system keyring (Secret Service / Keychain / Credential Manager),
   the same entry as the Python version, or a private file without a keyring. A bar under the toolbar

@@ -27,7 +27,8 @@ pub const INTERVAL: Duration = Duration::from_secs(5 * 60);
 #[derive(Debug, Clone, PartialEq)]
 pub enum SyncStatus {
     Syncing,
-    Synced(DateTime<Local>),
+    /// When, and the read-only calendars that could not be read (by name).
+    Synced(DateTime<Local>, Vec<String>),
     Offline(String),
     AuthFailed,
     Error(String),
@@ -89,7 +90,7 @@ impl SyncEngine {
                 loop {
                     on_status(SyncStatus::Syncing);
                     on_status(match run_once(&store, &api) {
-                        Ok(()) => SyncStatus::Synced(Local::now()),
+                        Ok(unreadable) => SyncStatus::Synced(Local::now(), unreadable),
                         Err(e) => match e.downcast_ref::<ApiError>() {
                             Some(ApiError::Network(m)) => SyncStatus::Offline(m.clone()),
                             Some(ApiError::Auth) => SyncStatus::AuthFailed,
@@ -142,8 +143,8 @@ impl Drop for SyncEngine {
     }
 }
 
-/// One full round: push, then pull.
-pub fn run_once(store: &Store, api: &InfomaniakApi) -> Result<()> {
+/// One full round: push, then pull. Returns the (read-only) calendars that could not be read.
+pub fn run_once(store: &Store, api: &InfomaniakApi) -> Result<Vec<String>> {
     push(store, api)?;
     pull(store, api)
 }
@@ -213,7 +214,8 @@ fn push_one(store: &Store, api: &InfomaniakApi, row: &StoredEvent) -> Result<()>
     }
 }
 
-fn pull(store: &Store, api: &InfomaniakApi) -> Result<()> {
+/// The calendars that could not be read are returned by name.
+fn pull(store: &Store, api: &InfomaniakApi) -> Result<Vec<String>> {
     let cals: Vec<_> = api
         .calendars()?
         .iter()
@@ -235,69 +237,98 @@ fn pull(store: &Store, api: &InfomaniakApi) -> Result<()> {
     let first = today - chrono::Duration::days(PAST_DAYS);
     let last = today + chrono::Duration::days(FUTURE_DAYS);
 
+    let mut unreadable = Vec::new();
     for cal in &cals {
-        let mut seen: HashSet<i64> = HashSet::new();
-        let mut from = first;
-        while from < last {
-            let to = (from + chrono::Duration::days(CHUNK_DAYS)).min(last);
-            let fmt = |d: NaiveDate| format!("{} 00:00:00", d.format("%Y-%m-%d"));
-            for item in api.events(cal.id, &fmt(from), &fmt(to))? {
-                let Some(id) = item["id"].as_i64() else {
-                    continue;
-                };
-                // recurring events come once per occurrence with the same id
-                if !seen.insert(id) {
-                    continue;
-                }
-                let known = store.by_server_id(id)?;
-                let unchanged = known
-                    .as_ref()
-                    .and_then(|k| k.server_raw.as_ref())
-                    .is_some_and(|raw| {
-                        !item["updated_at"].is_null() && raw["updated_at"] == item["updated_at"]
-                    });
-                if unchanged {
-                    continue;
-                }
-                // the list has no attendees and gives occurrences, not the series: fetch the event
-                let full = match api.event(id) {
-                    Ok(v) => v,
-                    Err(ApiError::NotFound) => continue,
-                    Err(e) => return Err(e.into()),
-                };
-                match Event::from_api(&full) {
-                    Ok(ev) => store.apply_server(&ev, &full)?,
-                    Err(e) => log::warn!("skipping event {id}: {e:#}"),
-                }
+        match pull_calendar(store, api, cal, first, last) {
+            // Some read-only calendars cannot be listed at all (the suggested public-holiday one
+            // answers HTTP 500 for any range): skip them, so the other calendars still sync.
+            Err(e) if cal.read_only && !is_auth(&e) => {
+                log::warn!(
+                    "calendar {} ({}) could not be read: {e:#}",
+                    cal.id,
+                    cal.name
+                );
+                unreadable.push(cal.display_name());
             }
-            from = to;
+            r => r?,
         }
-        // gone from the server: clean rows inside the window that the server no longer lists
-        for row in store.synced_events(cal.id)? {
-            let sid = row.event.server_id.unwrap_or_default();
-            if row.dirty || seen.contains(&sid) {
+    }
+    Ok(unreadable)
+}
+
+fn is_auth(e: &anyhow::Error) -> bool {
+    matches!(e.downcast_ref::<ApiError>(), Some(ApiError::Auth))
+}
+
+/// One calendar's events in `[first, last)`, and the ones gone from the server.
+fn pull_calendar(
+    store: &Store,
+    api: &InfomaniakApi,
+    cal: &crate::model::Calendar,
+    first: NaiveDate,
+    last: NaiveDate,
+) -> Result<()> {
+    let mut seen: HashSet<i64> = HashSet::new();
+    let mut from = first;
+    while from < last {
+        let to = (from + chrono::Duration::days(CHUNK_DAYS)).min(last);
+        let fmt = |d: NaiveDate| format!("{} 00:00:00", d.format("%Y-%m-%d"));
+        for item in api.events(cal.id, &fmt(from), &fmt(to))? {
+            let Some(id) = item["id"].as_i64() else {
+                continue;
+            };
+            // recurring events come once per occurrence with the same id
+            if !seen.insert(id) {
                 continue;
             }
-            if !row.event.is_recurring() {
-                let d = start_date(&row.event);
-                if d >= first && d < last {
-                    store.forget(row.local_id)?;
-                }
+            let known = store.by_server_id(id)?;
+            let unchanged = known
+                .as_ref()
+                .and_then(|k| k.server_raw.as_ref())
+                .is_some_and(|raw| {
+                    !item["updated_at"].is_null() && raw["updated_at"] == item["updated_at"]
+                });
+            if unchanged {
                 continue;
             }
-            // A series can start long before the window. Unlisted while it still has occurrences in
-            // the window: deleted, or changed elsewhere (e.g. ended earlier). Ask to tell which.
-            if recur::occurrences(&row.event, first, last, &Local).is_empty() {
-                continue;
-            }
-            match api.event(sid) {
-                Err(ApiError::NotFound) => store.forget(row.local_id)?,
-                Ok(full) => match Event::from_api(&full) {
-                    Ok(ev) => store.apply_server(&ev, &full)?,
-                    Err(e) => log::warn!("skipping event {sid}: {e:#}"),
-                },
+            // the list has no attendees and gives occurrences, not the series: fetch the event
+            let full = match api.event(id) {
+                Ok(v) => v,
+                Err(ApiError::NotFound) => continue,
                 Err(e) => return Err(e.into()),
+            };
+            match Event::from_api(&full) {
+                Ok(ev) => store.apply_server(&ev, &full)?,
+                Err(e) => log::warn!("skipping event {id}: {e:#}"),
             }
+        }
+        from = to;
+    }
+    // gone from the server: clean rows inside the window that the server no longer lists
+    for row in store.synced_events(cal.id)? {
+        let sid = row.event.server_id.unwrap_or_default();
+        if row.dirty || seen.contains(&sid) {
+            continue;
+        }
+        if !row.event.is_recurring() {
+            let d = start_date(&row.event);
+            if d >= first && d < last {
+                store.forget(row.local_id)?;
+            }
+            continue;
+        }
+        // A series can start long before the window. Unlisted while it still has occurrences in
+        // the window: deleted, or changed elsewhere (e.g. ended earlier). Ask to tell which.
+        if recur::occurrences(&row.event, first, last, &Local).is_empty() {
+            continue;
+        }
+        match api.event(sid) {
+            Err(ApiError::NotFound) => store.forget(row.local_id)?,
+            Ok(full) => match Event::from_api(&full) {
+                Ok(ev) => store.apply_server(&ev, &full)?,
+                Err(e) => log::warn!("skipping event {sid}: {e:#}"),
+            },
+            Err(e) => return Err(e.into()),
         }
     }
     Ok(())

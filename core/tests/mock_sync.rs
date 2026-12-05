@@ -53,8 +53,9 @@ fn pull_then_push_create_update_delete() {
     let store = Store::open_in_memory().unwrap();
 
     // pull: calendars and the demo week
-    run_once(&store, &api).unwrap();
-    assert_eq!(store.calendars().unwrap().len(), 2);
+    // the suggested holiday calendar answers 500 like the real one: skipped, the others sync
+    assert_eq!(run_once(&store, &api).unwrap(), ["Public holidays (CH)"]);
+    assert_eq!(store.calendars().unwrap().len(), 3);
     let events = store.events().unwrap();
     assert!(
         events.iter().any(|e| e.event.title == "Dentist"),
@@ -168,7 +169,7 @@ fn account_check() {
     };
     assert_eq!(
         check_account(&InfomaniakApi::new(&mock.url, "test-token")).unwrap(),
-        "Connected as me@example.com: 2 calendars found."
+        "Connected as me@example.com: 3 calendars found."
     );
     let refused = check_account(&InfomaniakApi::new(&mock.url, "wrong")).unwrap_err();
     assert!(refused.contains("refused"), "{refused}");

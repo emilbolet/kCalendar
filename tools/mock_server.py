@@ -41,6 +41,11 @@ class FakeInfomaniak:
         self.calendars = [
             {"id": 101, "name": "Personal", "color": "#3584e4", "default": True},
             {"id": 102, "name": "Work", "color": "#e66100", "default": False},
+            # Like the real one: a suggested public-holiday calendar whose event list always fails
+            # with HTTP 500 (seen 2026-12-05, every range).
+            {"id": 103, "name": "PUBLIC_HOLIDAYS | suggested-locations-CH", "color": "#6BBA88",
+             "default": False, "permission": "read", "is_suggested": True, "user_id": -1,
+             "country": "CH"},
         ]
         self.events = {}
         self.next_id = 5000
@@ -132,6 +137,9 @@ def make_handler(fake):
                 if p == "/1/calendar/pim/contact/all":
                     return ok(fake.contacts)
                 if p == "/1/calendar/pim/event" and method == "GET":
+                    if q.get("calendar_id") == "103":
+                        return self._send(500, {"result": "error", "error": {
+                            "code": "internal_error", "description": "An unexpected error occurred"}})
                     err = list_params_error(q.get("from"), q.get("to"))
                     if err:
                         return self._send(422, err)

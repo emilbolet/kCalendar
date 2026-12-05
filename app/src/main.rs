@@ -248,7 +248,14 @@ fn delete(store: &Store, id: i64, occ: &When, this_and_later: bool) -> Result<()
 fn status_text(s: &SyncStatus) -> String {
     match s {
         SyncStatus::Syncing => "Syncing…".into(),
-        SyncStatus::Synced(at) => format!("Synced {}", at.format("%H:%M")),
+        SyncStatus::Synced(at, unreadable) if unreadable.is_empty() => {
+            format!("Synced {}", at.format("%H:%M"))
+        }
+        SyncStatus::Synced(at, unreadable) => format!(
+            "Synced {} · Infomaniak could not give the events of {} (tried again at the next sync)",
+            at.format("%H:%M"),
+            unreadable.join(", ")
+        ),
         SyncStatus::Offline(why) => format!("Offline – changes are kept and sent later ({why})"),
         SyncStatus::AuthFailed => "The API token was refused – check it and its scopes".into(),
         SyncStatus::Error(e) => format!("Sync error: {e}"),

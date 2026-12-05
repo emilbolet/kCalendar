@@ -146,7 +146,7 @@ fn write_end(win: &EditorWindow, f: &Form) {
 }
 
 fn write_form(win: &EditorWindow, f: &Form, cals: &[Calendar]) {
-    win.set_calendars(strings(cals.iter().map(|c| c.name.clone())));
+    win.set_calendars(strings(cals.iter().map(|c| c.display_name())));
     win.set_calendar_colors(ModelRc::new(VecModel::from(
         cals.iter()
             .map(|c| color_of(week::parse_color(&c.color)))

@@ -76,7 +76,7 @@ where
         color,
         when: when_text(occurrence, zone),
         repeat: ev.rrule.as_deref().map(describe_rule).unwrap_or_default(),
-        calendar: cal.map(|c| c.name.clone()).unwrap_or_default(),
+        calendar: cal.map(|c| c.display_name()).unwrap_or_default(),
         location: ev.location.trim().to_string(),
         meet_url: ev.meet_url.clone().unwrap_or_default(),
         people: ev

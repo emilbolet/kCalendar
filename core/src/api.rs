@@ -73,6 +73,8 @@ impl InfomaniakApi {
         for (k, v) in query {
             req = req.query(k, v);
         }
+        // method, path and query only: never the headers (the token is in them)
+        log::debug!("{method} {path} {query:?}");
         let resp = match body {
             Some(b) => req.send_json(b),
             None => req.call(),
@@ -92,6 +94,7 @@ impl InfomaniakApi {
             }
             Err(ureq::Error::Status(code, r)) => {
                 let body = r.into_string().unwrap_or_default();
+                log::warn!("{method} {path} {query:?}: HTTP {code} {}", describe(&body));
                 Err(match code {
                     401 | 403 => ApiError::Auth,
                     404 => ApiError::NotFound,
