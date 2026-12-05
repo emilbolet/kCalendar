@@ -1,9 +1,8 @@
 // The event editor window. Rust (app/src/editor.rs) fills the fields, moves the end when the start
 // moves, validates and saves; this file only shows the form.
 
-import {
-    Button, CheckBox, ComboBox, DatePickerPopup, LineEdit, Palette, SpinBox, TextEdit,
-} from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, Palette, SpinBox, TextEdit } from "std-widgets.slint";
+import { MiniCalendar, MiniDay } from "minical.slint";
 
 export struct Day {
     year: int,
@@ -19,11 +18,18 @@ component Label inherits Text {
     min-width: 76px;
 }
 
-// A button showing a date that opens a date picker.
+// A button showing a date that opens the mini calendar under it. Rust fills the calendar for the field
+// that opened it (`which`): only one is open at a time.
 component DateField {
-    in-out property <Day> day;
     in property <string> text;
-    callback picked();
+    in property <int> which;
+    in property <string> mini-title;
+    in property <[MiniDay]> mini-days;
+    in property <[int]> mini-weeks;
+    callback opened(int);
+    callback prev();
+    callback next();
+    callback picked(int, int);
 
     min-width: 150px;
     horizontal-stretch: 1;
@@ -31,18 +37,39 @@ component DateField {
     Button {
         width: 100%;
         text: root.text;
-        clicked => { picker.show(); }
-    }
-    picker := DatePickerPopup {
-        // under the field, inside the window
-        y: parent.height + 4px;
-        date: { year: root.day.year, month: root.day.month, day: root.day.day };
-        accepted(d) => {
-            root.day = { year: d.year, month: d.month, day: d.day };
-            self.close();
-            root.picked();
+        clicked => {
+            root.opened(root.which);
+            picker.show();
         }
-        canceled => { self.close(); }
+    }
+    picker := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: cal.width + 20px;
+        height: cal.height + 16px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Palette.background;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Palette.foreground.transparentize(0.75);
+            drop-shadow-blur: 14px;
+            drop-shadow-offset-y: 3px;
+            drop-shadow-color: #00000040;
+            cal := MiniCalendar {
+                x: 10px;
+                y: 8px;
+                title: root.mini-title;
+                days: root.mini-days;
+                weeks: root.mini-weeks;
+                prev => { root.prev(); }
+                next => { root.next(); }
+                picked(i) => {
+                    picker.close();
+                    root.picked(root.which, i);
+                }
+            }
+        }
     }
 }
 
@@ -77,6 +104,14 @@ export component EditorWindow inherits Window {
     in property <string> error;
 
     pure callback format-day(Day) -> string;
+    // the date picker: which field opened it (0 start, 1 end, 2 repeat until), paging, a picked day
+    in property <string> mini-title;
+    in property <[MiniDay]> mini-days;
+    in property <[int]> mini-weeks;
+    callback picker-opened(int);
+    callback picker-prev();
+    callback picker-next();
+    callback picker-picked(int, int);
     // the start date, time or all-day changed: Rust moves the end and relabels the repeat choices
     callback start-changed();
     callback save();
@@ -132,9 +167,15 @@ export component EditorWindow inherits Window {
                 HorizontalLayout {
                     spacing: 6px;
                     DateField {
-                        day <=> root.start-day;
+                        which: 0;
                         text: root.format-day(root.start-day);
-                        picked => { root.start-changed(); }
+                        mini-title: root.mini-title;
+                        mini-days: root.mini-days;
+                        mini-weeks: root.mini-weeks;
+                        opened(w) => { root.picker-opened(w); }
+                        prev => { root.picker-prev(); }
+                        next => { root.picker-next(); }
+                        picked(w, i) => { root.picker-picked(w, i); }
                     }
                     if !root.all-day: LineEdit {
                         width: 100px;
@@ -149,8 +190,15 @@ export component EditorWindow inherits Window {
                 HorizontalLayout {
                     spacing: 6px;
                     DateField {
-                        day <=> root.end-day;
+                        which: 1;
                         text: root.format-day(root.end-day);
+                        mini-title: root.mini-title;
+                        mini-days: root.mini-days;
+                        mini-weeks: root.mini-weeks;
+                        opened(w) => { root.picker-opened(w); }
+                        prev => { root.picker-prev(); }
+                        next => { root.picker-next(); }
+                        picked(w, i) => { root.picker-picked(w, i); }
                     }
                     if !root.all-day: LineEdit {
                         width: 100px;
@@ -181,8 +229,15 @@ export component EditorWindow inherits Window {
                         current-index <=> root.ends-index;
                     }
                     if root.ends-index == 1: DateField {
-                        day <=> root.until-day;
+                        which: 2;
                         text: root.format-day(root.until-day);
+                        mini-title: root.mini-title;
+                        mini-days: root.mini-days;
+                        mini-weeks: root.mini-weeks;
+                        opened(w) => { root.picker-opened(w); }
+                        prev => { root.picker-prev(); }
+                        next => { root.picker-next(); }
+                        picked(w, i) => { root.picker-picked(w, i); }
                     }
                     if root.ends-index == 2: SpinBox {
                         width: 110px;

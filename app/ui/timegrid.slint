@@ -1,0 +1,200 @@
+// The time grid of the day / work week / week views: day names, all-day row, scrollable hours.
+// Rust computes all positions in hours/days (app/src/week.rs); this file only turns them into pixels.
+
+import { ScrollView, Palette } from "std-widgets.slint";
+
+export struct DayHeader {
+    name: string,
+    number: string,
+    today: bool,
+    weekend: bool,
+}
+
+export struct EventBox {
+    // index of the occurrence in Rust's list of what is shown
+    occ: int,
+    day: int,
+    start-h: float,
+    end-h: float,
+    lane: int,
+    lanes: int,
+    title: string,
+    subtitle: string,
+    color: color,
+    text-color: color,
+    dirty: bool,
+}
+
+export struct AllDayBox {
+    occ: int,
+    first-day: int,
+    span: int,
+    row: int,
+    title: string,
+    color: color,
+    text-color: color,
+}
+
+export component TimeGrid {
+    in property <[DayHeader]> days;
+    in property <[EventBox]> events;
+    in property <[AllDayBox]> all-day;
+    in property <int> all-day-rows: 0;
+    // day index of "now" in the shown days, -1 if not shown; hour as a fraction
+    in property <int> now-day: -1;
+    in property <float> now-h: 0;
+    in property <color> line;
+    in property <color> strong-line;
+
+    // a box was clicked: its occurrence and where it is (window coordinates) for placing the card
+    callback open(int, length, length, length);
+    // double-click on an empty slot: day index and hour (a fraction)
+    callback create-at(int, float);
+
+    property <length> hour-height: 46px;
+    property <length> gutter: 56px;
+    property <length> col-w: (grid.visible-width - root.gutter) / max(1, root.days.length);
+
+    VerticalLayout {
+        // -- day names and all-day events ---------------------------------------------------
+        header := Rectangle {
+            height: 42px + max(1, root.all-day-rows) * 22px;
+            for d[i] in root.days: Rectangle {
+                x: root.gutter + i * root.col-w;
+                width: root.col-w;
+                background: d.weekend ? Palette.alternate-background : transparent;
+                Rectangle { x: 0; width: 1px; background: root.line; }
+                Text {
+                    x: 8px;
+                    y: 6px;
+                    text: d.name + " " + d.number;
+                    font-size: 13px;
+                    font-weight: d.today ? 700 : 400;
+                    color: d.today ? Palette.accent-background : Palette.foreground;
+                }
+            }
+            Text {
+                x: 4px;
+                y: 46px;
+                text: "all-day";
+                font-size: 10px;
+                color: Palette.foreground;
+                opacity: 0.6;
+            }
+            for a in root.all-day: Rectangle {
+                x: root.gutter + a.first-day * root.col-w + 2px;
+                y: 40px + a.row * 22px;
+                width: a.span * root.col-w - 4px;
+                height: 20px;
+                border-radius: 4px;
+                background: a.color;
+                Text {
+                    x: 6px;
+                    width: parent.width - 10px;
+                    text: a.title;
+                    color: a.text-color;
+                    font-size: 12px;
+                    font-weight: 700;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                TouchArea { clicked => { root.open(a.occ, self.absolute-position.x, self.absolute-position.y, self.width); } }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: root.strong-line; }
+        }
+
+        // -- time grid --------------------------------------------------------------------
+        grid := ScrollView {
+            vertical-stretch: 1;
+            content-width: self.visible-width;
+            content-height: 24 * root.hour-height;
+            init => { self.content-y = -7 * root.hour-height; }
+
+            for d[i] in root.days: Rectangle {
+                x: root.gutter + i * root.col-w;
+                y: 0;
+                width: root.col-w;
+                height: 24 * root.hour-height;
+                background: d.weekend ? Palette.alternate-background : transparent;
+                Rectangle { x: 0; width: 1px; background: root.line; }
+            }
+            for h in 24: Rectangle {
+                x: 0;
+                y: h * root.hour-height;
+                width: grid.visible-width;
+                height: root.hour-height;
+                Rectangle { x: root.gutter; y: 0; height: 1px; background: root.line; }
+                Text {
+                    x: 6px;
+                    y: 2px;
+                    text: (h < 10 ? "0" : "") + h + ":00";
+                    font-size: 11px;
+                    color: Palette.foreground;
+                    opacity: 0.6;
+                }
+            }
+            // double-click on an empty slot: a new event at that half hour
+            TouchArea {
+                x: 0;
+                y: 0;
+                width: grid.visible-width;
+                height: 24 * root.hour-height;
+                double-clicked => {
+                    if (self.mouse-x > root.gutter) {
+                        root.create-at(
+                            floor((self.mouse-x - root.gutter) / root.col-w),
+                            self.mouse-y / root.hour-height);
+                    }
+                }
+            }
+            for e in root.events: box := Rectangle {
+                property <length> lane-w: (root.col-w - 6px) / e.lanes;
+                property <bool> show-sub: self.height >= 38px;
+                x: root.gutter + e.day * root.col-w + 2px + e.lane * self.lane-w;
+                y: e.start-h * root.hour-height + 1px;
+                width: self.lane-w - 2px;
+                height: max(20px, (e.end-h - e.start-h) * root.hour-height - 2px);
+                border-radius: 5px;
+                background: e.color;
+                opacity: e.dirty ? 0.7 : 1.0;
+                clip: true;
+                // whole box for the title, minus the time line at the bottom when it fits
+                Rectangle {
+                    x: 5px;
+                    y: 3px;
+                    width: parent.width - 9px;
+                    height: parent.height - 6px - (box.show-sub ? 16px : 0px);
+                    clip: true;
+                    Text {
+                        y: 0;
+                        width: parent.width;
+                        text: e.title;
+                        color: e.text-color;
+                        font-size: 12px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                        vertical-alignment: top;
+                    }
+                }
+                if box.show-sub: Text {
+                    x: 5px;
+                    y: parent.height - 18px;
+                    width: parent.width - 9px;
+                    text: e.subtitle;
+                    color: e.text-color;
+                    font-size: 11px;
+                    opacity: 0.9;
+                    overflow: elide;
+                }
+                TouchArea { clicked => { root.open(e.occ, self.absolute-position.x, self.absolute-position.y, self.width); } }
+            }
+            if root.now-day >= 0: Rectangle {
+                x: root.gutter + root.now-day * root.col-w;
+                y: root.now-h * root.hour-height - 1px;
+                width: root.col-w;
+                height: 2px;
+                background: #e01b24;
+            }
+        }
+    }
+}

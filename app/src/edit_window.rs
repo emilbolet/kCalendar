@@ -9,7 +9,9 @@ use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::editor::{repeat_labels, Ends, Form, Repeat};
-use crate::{color_of, week, Day, EditorWindow};
+use crate::view::{first_of_month, Nav, View};
+use crate::week::monday_of;
+use crate::{color_of, minical, week, Day, EditorWindow, MiniDay};
 
 /// What is being edited: a new event, or a stored one (through one occurrence when it repeats).
 pub struct Target {
@@ -25,6 +27,58 @@ pub struct Editor {
     cals: Vec<Calendar>,
     last_start: Option<NaiveDateTime>,
     last_all_day: bool,
+    /// The date picker: the month it shows, and the date of the field that opened it.
+    picker_month: NaiveDate,
+    picker_date: NaiveDate,
+}
+
+impl Editor {
+    /// The start date, time or all-day changed: move the end by as much, relabel the repeat choices.
+    fn start_changed(&mut self) {
+        let mut f = read_form(&self.win, &self.cals);
+        // switching all-day on or off keeps the end as it is
+        if let (Some(old), true) = (self.last_start, f.all_day == self.last_all_day) {
+            f.start_moved(old);
+        }
+        write_end(&self.win, &f);
+        if let Some(s) = f.start_point() {
+            self.last_start = Some(s);
+        }
+        self.last_all_day = f.all_day;
+    }
+
+    fn show_picker(&self) {
+        let m = minical::month(
+            self.picker_month,
+            Local::now().date_naive(),
+            self.picker_date,
+            1,
+        );
+        self.win.set_mini_title(m.title.into());
+        self.win.set_mini_weeks(ModelRc::new(VecModel::from(
+            m.weeks.iter().map(|&w| w as i32).collect::<Vec<_>>(),
+        )));
+        self.win.set_mini_days(ModelRc::new(VecModel::from(
+            m.days
+                .iter()
+                .map(|d| MiniDay {
+                    number: d.date.day().to_string().into(),
+                    in_month: d.in_month,
+                    today: d.today,
+                    selected: d.selected,
+                })
+                .collect::<Vec<_>>(),
+        )));
+    }
+
+    /// The date of field `which` (0 start, 1 end, 2 repeat until).
+    fn field(&self, which: i32) -> NaiveDate {
+        date(&match which {
+            0 => self.win.get_start_day(),
+            1 => self.win.get_end_day(),
+            _ => self.win.get_until_day(),
+        })
+    }
 }
 
 /// Saves an edited event: `(local_id or None for new, event)`.
@@ -149,18 +203,48 @@ impl Slot {
 
         let slot = self.clone();
         win.on_start_changed(move || {
-            let mut guard = slot.0.borrow_mut();
-            let Some(ed) = guard.as_mut() else { return };
-            let mut f = read_form(&ed.win, &ed.cals);
-            // switching all-day on or off keeps the end as it is
-            if let (Some(old), true) = (ed.last_start, f.all_day == ed.last_all_day) {
-                f.start_moved(old);
+            if let Some(ed) = slot.0.borrow_mut().as_mut() {
+                ed.start_changed();
             }
-            write_end(&ed.win, &f);
-            if let Some(s) = f.start_point() {
-                ed.last_start = Some(s);
+        });
+
+        let slot = self.clone();
+        win.on_picker_opened(move |which| {
+            if let Some(ed) = slot.0.borrow_mut().as_mut() {
+                ed.picker_date = ed.field(which);
+                ed.picker_month = ed.picker_date;
+                ed.show_picker();
             }
-            ed.last_all_day = f.all_day;
+        });
+        let page = |months: i32| {
+            let slot = self.clone();
+            move || {
+                if let Some(ed) = slot.0.borrow_mut().as_mut() {
+                    let mut nav = Nav {
+                        view: View::Month,
+                        anchor: ed.picker_month,
+                    };
+                    nav.step(months);
+                    ed.picker_month = nav.anchor;
+                    ed.show_picker();
+                }
+            }
+        };
+        win.on_picker_prev(page(-1));
+        win.on_picker_next(page(1));
+        let slot = self.clone();
+        win.on_picker_picked(move |which, i| {
+            if let Some(ed) = slot.0.borrow_mut().as_mut() {
+                let d = day(monday_of(first_of_month(ed.picker_month)) + Duration::days(i as i64));
+                match which {
+                    0 => {
+                        ed.win.set_start_day(d);
+                        ed.start_changed();
+                    }
+                    1 => ed.win.set_end_day(d),
+                    _ => ed.win.set_until_day(d),
+                }
+            }
         });
 
         let slot = self.clone();
@@ -198,6 +282,8 @@ impl Slot {
             cals,
             last_start,
             last_all_day: form.all_day,
+            picker_month: form.start_date,
+            picker_date: form.start_date,
         });
         Ok(())
     }

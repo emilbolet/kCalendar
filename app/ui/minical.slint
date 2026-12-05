@@ -1,0 +1,122 @@
+// The mini calendar: a month of six weeks from Monday, with ISO week numbers. Rust (app/src/minical.rs)
+// supplies the days; this file only draws them.
+
+import { Palette } from "std-widgets.slint";
+
+export struct MiniDay {
+    number: string,
+    in-month: bool,
+    today: bool,
+    selected: bool,
+}
+
+component Arrow inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    width: 26px;
+    height: 26px;
+    border-radius: 13px;
+    background: touch.has-hover ? Palette.foreground.transparentize(0.9) : transparent;
+    Text {
+        text: root.text;
+        color: Palette.foreground;
+        font-size: 16px;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component MiniCalendar {
+    in property <string> title;
+    in property <[MiniDay]> days;
+    in property <[int]> weeks;
+    callback prev();
+    callback next();
+    // index into `days`
+    callback picked(int);
+
+    property <length> cell: 28px;
+    property <length> week-col: 26px;
+    property <length> head: 34px;
+    width: root.week-col + 7 * root.cell;
+    height: root.head + 22px + 6 * root.cell;
+
+    // month name and arrows
+    Text {
+        x: 4px;
+        y: 0;
+        height: root.head - 6px;
+        text: root.title;
+        color: Palette.foreground;
+        font-size: 13px;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+    Arrow {
+        x: root.width - 2 * self.width - 2px;
+        y: 2px;
+        text: "‹";
+        clicked => { root.prev(); }
+    }
+    Arrow {
+        x: root.width - self.width;
+        y: 2px;
+        text: "›";
+        clicked => { root.next(); }
+    }
+
+    // weekday initials
+    for name[i] in ["M", "T", "W", "T", "F", "S", "S"]: Text {
+        x: root.week-col + i * root.cell;
+        y: root.head;
+        width: root.cell;
+        height: 20px;
+        text: name;
+        color: Palette.foreground;
+        opacity: 0.6;
+        font-size: 11px;
+        horizontal-alignment: center;
+    }
+    // week numbers
+    for w[r] in root.weeks: Text {
+        x: 0;
+        y: root.head + 22px + r * root.cell;
+        width: root.week-col - 4px;
+        height: root.cell;
+        text: w;
+        color: Palette.foreground;
+        opacity: 0.4;
+        font-size: 10px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+    for d[i] in root.days: Rectangle {
+        x: root.week-col + Math.mod(i, 7) * root.cell;
+        y: root.head + 22px + floor(i / 7) * root.cell;
+        width: root.cell;
+        height: root.cell;
+        // the shown range as a band behind the days
+        if d.selected: Rectangle {
+            y: 2px;
+            height: parent.height - 4px;
+            background: Palette.accent-background.transparentize(0.8);
+        }
+        Rectangle {
+            x: 2px;
+            y: 2px;
+            width: parent.width - 4px;
+            height: parent.height - 4px;
+            border-radius: self.width / 2;
+            background: d.today
+                ? Palette.accent-background
+                : (touch.has-hover ? Palette.foreground.transparentize(0.88) : transparent);
+        }
+        Text {
+            text: d.number;
+            font-size: 12px;
+            font-weight: d.today ? 700 : 400;
+            color: d.today ? Palette.accent-foreground : Palette.foreground;
+            opacity: d.in-month || d.today ? 1 : 0.4;
+        }
+        touch := TouchArea { clicked => { root.picked(i); } }
+    }
+}

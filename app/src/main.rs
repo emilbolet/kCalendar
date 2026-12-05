@@ -4,6 +4,9 @@
 mod details;
 mod edit_window;
 mod editor;
+mod minical;
+mod month;
+mod view;
 mod week;
 
 use std::cell::RefCell;
@@ -18,18 +21,20 @@ use calendula_core::recur;
 use calendula_core::store::{Store, StoredEvent};
 use calendula_core::sync::{SyncEngine, SyncStatus};
 use calendula_core::{config, APP_NAME, VERSION};
-use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, Timelike};
+use chrono::{Datelike, Duration, Local, Months, NaiveDate, NaiveDateTime, Timelike};
 use edit_window::{OnSave, Target};
 use editor::Form;
 use slint::{Color, ModelRc, SharedString, VecModel};
+use view::{first_of_month, Nav, View};
+use week::monday_of;
 
 slint::include_modules!();
 
-const NDAYS: usize = 7;
-
 struct State {
     store: Arc<Store>,
-    week_start: NaiveDate,
+    nav: Nav,
+    /// The month the mini calendar shows (any day in it); follows `nav` unless paged on its own.
+    mini_month: NaiveDate,
     /// What the boxes show, by the `occ` index Slint gets: (local_id, occurrence).
     shown: Vec<(i64, When)>,
     /// The occurrence whose details card is open.
@@ -40,45 +45,40 @@ fn color_of((r, g, b): (u8, u8, u8)) -> Color {
     Color::from_rgb_u8(r, g, b)
 }
 
-fn range_title(first: NaiveDate) -> String {
-    let last = first + Duration::days(NDAYS as i64 - 1);
-    let week = first.iso_week().week();
-    if first.month() == last.month() {
-        format!("{} {} · week {week}", first.format("%B"), first.year())
-    } else if first.year() == last.year() {
-        format!(
-            "{} – {} {} · week {week}",
-            first.format("%b"),
-            last.format("%b"),
-            last.year()
-        )
-    } else {
-        format!(
-            "{} {} – {} {} · week {week}",
-            first.format("%b"),
-            first.year(),
-            last.format("%b"),
-            last.year()
-        )
-    }
+fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(items))
+}
+
+/// The mini calendar's days, for the month it shows. UI thread only.
+fn refresh_mini(ui: &AppWindow, state: &State) {
+    let (first, n) = match state.nav.view {
+        // the month itself, not the neighbouring days the grid also shows
+        View::Month => {
+            let first = first_of_month(state.nav.anchor);
+            (first, (first + Months::new(1) - first).num_days() as usize)
+        }
+        _ => state.nav.range(),
+    };
+    let m = minical::month(state.mini_month, Local::now().date_naive(), first, n);
+    ui.set_mini_title(m.title.into());
+    ui.set_mini_weeks(model(m.weeks.iter().map(|&w| w as i32).collect()));
+    ui.set_mini_days(model(
+        m.days
+            .iter()
+            .map(|d| MiniDay {
+                number: d.date.day().to_string().into(),
+                in_month: d.in_month,
+                today: d.today,
+                selected: d.selected,
+            })
+            .collect(),
+    ));
 }
 
 /// Fill the window from the store. UI thread only.
 fn refresh(ui: &AppWindow, state: &mut State) {
-    let first = state.week_start;
+    let (first, ndays) = state.nav.range();
     let today = Local::now().date_naive();
-    let days: Vec<DayHeader> = (0..NDAYS)
-        .map(|i| {
-            let d = first + Duration::days(i as i64);
-            DayHeader {
-                name: d.format("%a").to_string().into(),
-                number: d.day().to_string().into(),
-                today: d == today,
-                weekend: d.weekday().number_from_monday() >= 6,
-            }
-        })
-        .collect();
-
     let (events, cals) = match (state.store.events(), state.store.calendars()) {
         (Ok(e), Ok(c)) => (e, c),
         (Err(e), _) | (_, Err(e)) => {
@@ -86,58 +86,106 @@ fn refresh(ui: &AppWindow, state: &mut State) {
             (vec![], vec![])
         }
     };
-    let (timed, allday) = week::layout(&events, &cals, first, NDAYS);
-    let rows = allday.iter().map(|a| a.row + 1).max().unwrap_or(0);
-
     state.shown.clear();
     let shown = &mut state.shown;
     let mut index = |id: i64, occ: When| {
         shown.push((id, occ));
         shown.len() as i32 - 1
     };
-    let timed: Vec<EventBox> = timed
-        .into_iter()
-        .map(|b| EventBox {
-            occ: index(b.local_id, b.occurrence),
-            day: b.day as i32,
-            start_h: b.start_h,
-            end_h: b.end_h,
-            lane: b.lane as i32,
-            lanes: b.lanes as i32,
-            title: b.title.into(),
-            subtitle: b.subtitle.into(),
-            color: color_of(b.color),
-            text_color: color_of(week::text_on(b.color)),
-            dirty: b.dirty,
-        })
-        .collect();
-    let allday: Vec<AllDayBox> = allday
-        .into_iter()
-        .map(|b| AllDayBox {
-            occ: index(b.local_id, b.occurrence),
-            first_day: b.first_day as i32,
-            span: b.span as i32,
-            row: b.row as i32,
-            title: b.title.into(),
-            color: color_of(b.color),
-            text_color: color_of(week::text_on(b.color)),
-        })
-        .collect();
 
-    let now = Local::now().naive_local();
-    let offset = (now.date() - first).num_days();
-    ui.set_now_day(if (0..NDAYS as i64).contains(&offset) {
-        offset as i32
+    if state.nav.view == View::Month {
+        let chips = month::layout(&events, &cals, first, ndays);
+        let mut counts = vec![0; ndays];
+        for c in &chips {
+            counts[c.cell] = c.count;
+        }
+        let cells: Vec<MonthCell> = (0..ndays)
+            .map(|i| {
+                let d = first + Duration::days(i as i64);
+                MonthCell {
+                    number: d.day().to_string().into(),
+                    in_month: state.nav.in_focus_month(d),
+                    today: d == today,
+                    weekend: d.weekday().number_from_monday() >= 6,
+                    count: counts[i] as i32,
+                }
+            })
+            .collect();
+        let chips: Vec<MonthChip> = chips
+            .into_iter()
+            .map(|c| MonthChip {
+                occ: index(c.local_id, c.occurrence),
+                cell: c.cell as i32,
+                index: c.index as i32,
+                count: c.count as i32,
+                title: c.title.into(),
+                time: c.time.into(),
+                long: c.long,
+                color: color_of(c.color),
+                text_color: color_of(week::text_on(c.color)),
+                dirty: c.dirty,
+            })
+            .collect();
+        ui.set_month_cells(model(cells));
+        ui.set_month_chips(model(chips));
     } else {
-        -1
-    });
-    ui.set_now_h(now.hour() as f32 + now.minute() as f32 / 60.0);
-
-    ui.set_range_title(range_title(first).into());
-    ui.set_days(ModelRc::new(VecModel::from(days)));
-    ui.set_events(ModelRc::new(VecModel::from(timed)));
-    ui.set_all_day(ModelRc::new(VecModel::from(allday)));
-    ui.set_all_day_rows(rows as i32);
+        let days: Vec<DayHeader> = (0..ndays)
+            .map(|i| {
+                let d = first + Duration::days(i as i64);
+                DayHeader {
+                    name: d.format("%a").to_string().into(),
+                    number: d.day().to_string().into(),
+                    today: d == today,
+                    weekend: d.weekday().number_from_monday() >= 6,
+                }
+            })
+            .collect();
+        let (timed, allday) = week::layout(&events, &cals, first, ndays);
+        let rows = allday.iter().map(|a| a.row + 1).max().unwrap_or(0);
+        let timed: Vec<EventBox> = timed
+            .into_iter()
+            .map(|b| EventBox {
+                occ: index(b.local_id, b.occurrence),
+                day: b.day as i32,
+                start_h: b.start_h,
+                end_h: b.end_h,
+                lane: b.lane as i32,
+                lanes: b.lanes as i32,
+                title: b.title.into(),
+                subtitle: b.subtitle.into(),
+                color: color_of(b.color),
+                text_color: color_of(week::text_on(b.color)),
+                dirty: b.dirty,
+            })
+            .collect();
+        let allday: Vec<AllDayBox> = allday
+            .into_iter()
+            .map(|b| AllDayBox {
+                occ: index(b.local_id, b.occurrence),
+                first_day: b.first_day as i32,
+                span: b.span as i32,
+                row: b.row as i32,
+                title: b.title.into(),
+                color: color_of(b.color),
+                text_color: color_of(week::text_on(b.color)),
+            })
+            .collect();
+        let now = Local::now().naive_local();
+        let offset = (now.date() - first).num_days();
+        ui.set_now_day(if (0..ndays as i64).contains(&offset) {
+            offset as i32
+        } else {
+            -1
+        });
+        ui.set_now_h(now.hour() as f32 + now.minute() as f32 / 60.0);
+        ui.set_days(model(days));
+        ui.set_events(model(timed));
+        ui.set_all_day(model(allday));
+        ui.set_all_day_rows(rows as i32);
+    }
+    ui.set_view(state.nav.view.index());
+    ui.set_range_title(state.nav.title().into());
+    refresh_mini(ui, state);
 }
 
 /// The details card's data for one occurrence.
@@ -219,7 +267,11 @@ fn main() -> Result<()> {
     let ui = AppWindow::new()?;
     let state = Rc::new(RefCell::new(State {
         store: store.clone(),
-        week_start: week::monday_of(Local::now().date_naive()),
+        nav: Nav {
+            view: View::Week,
+            anchor: Local::now().date_naive(),
+        },
+        mini_month: Local::now().date_naive(),
         shown: Vec::new(),
         selected: None,
     }));
@@ -249,23 +301,85 @@ fn main() -> Result<()> {
         }
     });
 
-    let nav = |delta: Option<i64>| {
+    // change what is shown, then redraw; the mini calendar follows the main view
+    let navigate = |change: fn(&mut Nav, i32), arg: i32| {
         let (weak, state) = (ui.as_weak(), state.clone());
         move || {
             let mut s = state.borrow_mut();
-            s.week_start = match delta {
-                Some(d) => s.week_start + Duration::days(d),
-                None => week::monday_of(Local::now().date_naive()),
-            };
+            change(&mut s.nav, arg);
+            s.mini_month = s.nav.anchor;
             if let Some(ui) = weak.upgrade() {
                 refresh(&ui, &mut s);
             }
         }
     };
-    ui.on_previous(nav(Some(-(NDAYS as i64))));
-    ui.on_next(nav(Some(NDAYS as i64)));
-    ui.on_today(nav(None));
-    ui.on_data_changed(nav(Some(0)));
+    ui.on_previous(navigate(Nav::step, -1));
+    ui.on_next(navigate(Nav::step, 1));
+    ui.on_today(navigate(|n, _| n.anchor = Local::now().date_naive(), 0));
+    ui.on_set_view({
+        let (weak, state) = (ui.as_weak(), state.clone());
+        move |v| {
+            let mut s = state.borrow_mut();
+            s.nav.view = View::from_index(v);
+            if let Some(ui) = weak.upgrade() {
+                refresh(&ui, &mut s);
+            }
+        }
+    });
+    ui.on_data_changed({
+        let (weak, state) = (ui.as_weak(), state.clone());
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                refresh(&ui, &mut state.borrow_mut());
+            }
+        }
+    });
+
+    // mini calendar: page its months on its own; a picked day becomes the main view's date
+    let mini_page = |months: i32| {
+        let (weak, state) = (ui.as_weak(), state.clone());
+        move || {
+            let mut s = state.borrow_mut();
+            let mut paged = Nav {
+                view: View::Month,
+                anchor: s.mini_month,
+            };
+            paged.step(months);
+            s.mini_month = paged.anchor;
+            if let Some(ui) = weak.upgrade() {
+                refresh_mini(&ui, &s);
+            }
+        }
+    };
+    ui.on_mini_prev(mini_page(-1));
+    ui.on_mini_next(mini_page(1));
+    ui.on_mini_picked({
+        let (weak, state) = (ui.as_weak(), state.clone());
+        move |i| {
+            let mut s = state.borrow_mut();
+            let first = monday_of(first_of_month(s.mini_month));
+            s.nav.anchor = first + Duration::days(i as i64);
+            if let Some(ui) = weak.upgrade() {
+                refresh(&ui, &mut s);
+            }
+        }
+    });
+    // month view: a day number or "+n more" opens that day
+    ui.on_show_day({
+        let (weak, state) = (ui.as_weak(), state.clone());
+        move |i| {
+            let mut s = state.borrow_mut();
+            let (first, _) = s.nav.range();
+            s.nav = Nav {
+                view: View::Day,
+                anchor: first + Duration::days(i as i64),
+            };
+            s.mini_month = s.nav.anchor;
+            if let Some(ui) = weak.upgrade() {
+                refresh(&ui, &mut s);
+            }
+        }
+    });
 
     ui.on_event_clicked({
         let (weak, state) = (ui.as_weak(), state.clone());
@@ -374,19 +488,34 @@ fn main() -> Result<()> {
     ui.on_new_event({
         let (state, create) = (state.clone(), create.clone());
         move || {
-            let first = state.borrow().week_start;
+            let nav = state.borrow().nav;
+            // in a month view: inside that month
+            let (first, n) = match nav.view {
+                View::Month => {
+                    let first = first_of_month(nav.anchor);
+                    (first, (first + Months::new(1) - first).num_days() as usize)
+                }
+                _ => nav.range(),
+            };
             create(editor::new_event_start(
                 Local::now().naive_local(),
                 first,
-                NDAYS as i64,
+                n as i64,
             ));
         }
     });
     ui.on_create_at({
         let (state, create) = (state.clone(), create.clone());
         move |day, hour| {
-            let first = state.borrow().week_start;
+            let (first, _) = state.borrow().nav.range();
             create(editor::slot_start(first, day as i64, hour));
+        }
+    });
+    ui.on_create_on_cell({
+        let (state, create) = (state.clone(), create.clone());
+        move |cell| {
+            let (first, _) = state.borrow().nav.range();
+            create(editor::slot_start(first, cell as i64, 9.0));
         }
     });
 
@@ -429,16 +558,4 @@ fn main() -> Result<()> {
 
     ui.run()?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn titles() {
-        let d = |m, day| NaiveDate::from_ymd_opt(2026, m, day).unwrap();
-        assert_eq!(range_title(d(12, 7)), "December 2026 · week 50");
-        assert_eq!(range_title(d(11, 30)), "Nov – Dec 2026 · week 49");
-    }
 }

@@ -33,8 +33,12 @@ app/                calendula: the Slint UI
   ui/app.slint      main window (toolbar, header + all-day row, time grid, status line, details popup)
   ui/details.slint  the event details card (texts and flags come from details.rs)
   ui/editor.slint   the editor window (a separate window, one at a time)
+  ui/timegrid.slint day / work week / week grid;  ui/month.slint month grid;  ui/minical.slint mini calendar
   src/week.rs       week layout in hours/days (lanes, all-day rows), one box per occurrence, unit-tested
   src/details.rs    what the details card shows (when text, rule in words, people), unit-tested
+  src/view.rs       View + Nav: range shown, stepping, title
+  src/month.rs      month view chips per day cell, unit-tested
+  src/minical.rs    mini calendar month grid with ISO week numbers, unit-tested
   src/editor.rs     editor Form: from/to Event, validation, repeat presets, series shift; unit-tested
   src/edit_window.rs  opens EditorWindow and moves values between it and Form
   src/main.rs       wiring: Store + SyncEngine + AppWindow callbacks
@@ -78,6 +82,8 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 - Data folder is `calendula-rs` (not `calendula`) so this app never opens the Python app's database.
   Rename when this version replaces it, with a migration or a fresh sync.
 - Secrets: never print, log or commit the token.
+- Debug builds are slow at building Slint views (a view switch ~1 s); judge speed on `make release`
+  (~50 ms). The first release build takes ~17 minutes (LTO).
 - Slint's default style differs per OS (fluent / cupertino). `SLINT_STYLE=fluent|material|cupertino|cosmic`
   overrides it, **at build time** (`SLINT_STYLE=fluent-dark cargo build` to check dark mode; Cinnamon doesn't
   report a dark preference to Slint). Rebuild without it afterwards.
@@ -86,9 +92,8 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 
 1. Recurrence: single-occurrence exceptions (find out the API format first), and the UI for "this and later"
    (`recur::end_before` exists) once there is a popover.
-2. Drag to move/resize, "discard my change" on a refused push, Delete in the editor. Slint's date
-   picker starts weeks on Sunday (fixed in 1.19): replace it with our own mini calendar (item 3).
-3. Day / work week / month views, mini calendar, calendar visibility toggles.
+2. Drag to move/resize, "discard my change" on a refused push, Delete in the editor.
+3. Calendar visibility toggles (sidebar), remember the last view, scroll the grid to now.
 4. Token storage in the OS keyring (`keyring` crate) + account dialog; preferences.
 5. Reminders (notifications), tray, autostart, single instance.
 6. kMeet meetings (POST /1/kmeet/rooms), attendees and invitations, contacts autocomplete.
