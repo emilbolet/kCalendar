@@ -6,8 +6,8 @@ use std::rc::Rc;
 use anyhow::Result;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
 use kcalendar_core::model::{Calendar, Contact, Event, KmeetOptions, OccurrenceOp, Profile, When};
-use kcalendar_core::reminders;
 use kcalendar_core::store::PushRequest;
+use kcalendar_core::{recur, reminders};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::editor::{guest_line, repeat_labels, suggestions, typed_addresses, Ends, Form, Repeat};
@@ -199,11 +199,16 @@ pub type OnDelete = Rc<dyn Fn(i64, bool) -> Result<()>>;
 /// One occurrence of a series saved alone (the series' id, the change, tell the participants).
 pub type OnSaveOne = Rc<dyn Fn(i64, &OccurrenceOp, bool) -> Result<()>>;
 
+/// A series split at an occurrence ("this and later"): the series' id, the split (the new series
+/// as the form says), what its push should also do.
+pub type OnSaveLater = Rc<dyn Fn(i64, &recur::Split, &PushRequest) -> Result<()>>;
+
 /// What the editor needs from the app besides the event.
 #[derive(Clone)]
 pub struct Hooks {
     pub on_save: OnSave,
     pub on_save_one: OnSaveOne,
+    pub on_save_later: OnSaveLater,
     pub on_delete: OnDelete,
     /// Minutes for the "Default" reminder of timed events (the preferences).
     pub default_reminder: i32,
@@ -356,6 +361,7 @@ impl Slot {
         let Hooks {
             on_save,
             on_save_one,
+            on_save_later,
             on_delete,
             default_reminder,
         } = hooks;
@@ -375,7 +381,8 @@ impl Slot {
         );
         win.set_note(
             if target.orig.as_ref().is_some_and(Event::is_recurring) {
-                "This is a repeating event: on Save you choose this occurrence only, or all."
+                "This is a repeating event: on Save you choose this occurrence only, this and later \
+                 ones, or all."
             } else {
                 ""
             }
@@ -483,6 +490,15 @@ impl Slot {
                 }
                 let one = f.only_this(&ed.opened, orig, occ, &Local);
                 ed.win.set_can_one(one.is_ok());
+                let later = f.this_and_later(
+                    &ed.opened,
+                    orig,
+                    occ,
+                    &Local,
+                    &ed.people.contacts,
+                    ed.people.me.as_ref(),
+                );
+                ed.win.set_can_later(later.is_ok());
                 ed.win.set_error("".into());
                 ed.win.set_ask_scope(true);
                 return;
@@ -494,19 +510,32 @@ impl Slot {
         });
 
         let slot = self.clone();
-        win.on_save_as(move |only_this| {
+        win.on_save_as(move |which| {
             let mut guard = slot.0.borrow_mut();
             let Some(ed) = guard.as_mut() else { return };
             ed.win.set_ask_scope(false);
             let Some(mut f) = ed.read() else { return };
             let t = &ed.target;
             let result = match (t.id, &t.orig, &t.occurrence) {
-                (Some(id), Some(orig), Some(occ)) if only_this => {
+                (Some(id), Some(orig), Some(occ)) if which == 2 => {
                     f.only_this(&ed.opened, orig, occ, &Local).and_then(|op| {
                         let notify = f.notify && !orig.attendees.is_empty();
                         on_save_one(id, &op, notify).map_err(|e| format!("Could not save: {e:#}"))
                     })
                 }
+                (Some(id), Some(orig), Some(occ)) if which == 1 => f
+                    .this_and_later(
+                        &ed.opened,
+                        orig,
+                        occ,
+                        &Local,
+                        &ed.people.contacts,
+                        ed.people.me.as_ref(),
+                    )
+                    .and_then(|(split, req)| {
+                        on_save_later(id, &split, &req)
+                            .map_err(|e| format!("Could not save: {e:#}"))
+                    }),
                 (_, Some(orig), _) => {
                     f.keep_series_texts(&ed.opened, orig);
                     ed.save_all(f, &on_save)

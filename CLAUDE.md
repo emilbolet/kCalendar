@@ -106,9 +106,10 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
   card's delete, editor via `Form::only_this`) = `recur::only_this` → `Store::change_occurrence`: the exceptions change locally and
   an `OccurrenceOp` is queued (`occurrence_ops`; the row counts as dirty, `apply_server` leaves it
   alone); the push sends it with `scope: "one"` (DELETE / PUT), never the series. Without `scope`
-  the server acts on the whole series. Moving "this and later" = `recur::split`: the series ends
+  the server acts on the whole series. "This and later" (drag question, editor via
+  `Form::this_and_later`, which builds the new series from the form) = `recur::split`: the series ends
   the day before (UNTIL), a new one is POSTed from there (COUNT reduced), later exceptions are
-  queued on it as ops (they go once it has an id). The editor's form opens from `editor::as_shown`.
+  queued on it as ops (they go once it has an id); saved by main.rs `save_split`. The editor's form opens from `editor::as_shown`.
 - **Read-only calendars** (`permission` not owner/write): never push to them.
 - Slint: keep pixel maths in `.slint`, logic and layout decisions in Rust (`week.rs`), tested.
 - Drags (timegrid.slint, month.slint): a press becomes a drag after 5 px; the box stays put and a
@@ -153,9 +154,8 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 
 ## Not done yet (roadmap, roughly in order)
 
-1. Recurrence: "this and later" from the editor (only drags split a series so far).
-2. Tasks: reminders for tasks, dragging a task's chip to another day, subtasks (`parent_id`?).
-3. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
+1. Tasks: reminders for tasks, dragging a task's chip to another day, subtasks (`parent_id`?).
+2. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
    the details card; Windows/macOS notifications have no buttons yet.
-4. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
-5. Packaging: Windows installer, macOS .app (signing/notarisation). The .deb is done (`make deb`).
+3. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
+4. Packaging: Windows installer, macOS .app (signing/notarisation). The .deb is done (`make deb`).

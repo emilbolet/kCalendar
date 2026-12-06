@@ -633,6 +633,42 @@ impl Form {
         }
     }
 
+    /// The form saved for the occurrence `occ` of the series `orig` and the later ones ("this and
+    /// later"): the series ends the day before (`recur::split`) and a new one, as the form says,
+    /// starts at the occurrence. An unchanged repeat keeps the split's rule (COUNT less the
+    /// occurrences before); a changed one is taken as written, without the later exceptions. `Err`
+    /// for the first occurrence (that is all of them) or one that cannot be named.
+    pub fn this_and_later<Z: TimeZone>(
+        &self,
+        opened: &Form,
+        orig: &Event,
+        occ: &When,
+        zone: &Z,
+        contacts: &[Contact],
+        me: Option<&Profile>,
+    ) -> Result<(recur::Split, PushRequest), String> {
+        let mut f = self.clone();
+        f.keep_series_texts(opened, orig);
+        // with no occurrence given, `to_event` keeps the form's times as they are
+        let when = f.to_event(Some(orig), None, zone)?.when;
+        let mut split = recur::split(orig, occ, &when)
+            .ok_or("This is the first occurrence: choose All.".to_string())?;
+        let mut after = f.to_event(Some(&split.after), None, zone)?;
+        if (&f.repeat, &f.ends) == (&opened.repeat, &opened.ends) {
+            after.rrule = split.after.rrule.clone();
+        } else {
+            split.after_ops.clear();
+        }
+        let (mut after, mut req) = f.finish(after, Some(orig), contacts, me);
+        if f.kmeet && orig.meet_url.is_none() {
+            // a meeting added: the new series is POSTed, so the push makes a real room
+            after.meet_url = None;
+            req.kmeet = Some(f.kmeet_options);
+        }
+        split.after = after;
+        Ok((split, req))
+    }
+
     /// For "All" from an occurrence that has texts of its own: texts left as opened stay the series'.
     pub fn keep_series_texts(&mut self, opened: &Form, orig: &Event) {
         if self.title == opened.title {
@@ -1040,5 +1076,68 @@ mod tests {
             (all.title.as_str(), all.notes.as_str()),
             ("Stand-up", "new notes")
         );
+    }
+
+    #[test]
+    fn this_and_later_from_the_form() {
+        let ev = event(Some("FREQ=DAILY;COUNT=10"));
+        let wed = When::Timed {
+            start: at(12, 2, 9, 30),
+            end: at(12, 2, 9, 45),
+            tz: "Europe/Copenhagen".into(),
+        };
+        let opened = Form::from_event(&as_shown(&ev, &wed), Some(&wed), &cet());
+        let mut f = opened.clone();
+        f.title = "Stand-up, new room".into();
+        f.location = "Room 5".into();
+        f.start_time = "10:00".into();
+        f.end_time = "10:15".into();
+        let (split, req) = f
+            .this_and_later(&opened, &ev, &wed, &cet(), &[], None)
+            .unwrap();
+        // the series ends on Tuesday, as it was
+        assert_eq!(
+            split.before.rrule.as_deref(),
+            Some("FREQ=DAILY;UNTIL=20261201T235959Z")
+        );
+        assert_eq!(
+            (split.before.title.as_str(), split.before.server_id),
+            ("Stand-up", Some(7))
+        );
+        // a new series from Wednesday on, as the form says: 8 of the 10 left
+        let a = &split.after;
+        assert_eq!(a.server_id, None);
+        assert_eq!(a.rrule.as_deref(), Some("FREQ=DAILY;COUNT=8"));
+        assert_eq!(
+            (a.title.as_str(), a.location.as_str()),
+            ("Stand-up, new room", "Room 5")
+        );
+        assert_eq!(
+            a.when,
+            When::Timed {
+                start: at(12, 2, 10, 0),
+                end: at(12, 2, 10, 15),
+                tz: "Europe/Copenhagen".into()
+            }
+        );
+        assert_eq!(a.meet_url, ev.meet_url, "the series' meeting link");
+        assert_eq!(req, PushRequest::default());
+
+        // a new repeat is taken as written
+        let mut g = f.clone();
+        g.repeat = Repeat::Weekly;
+        let (split, _) = g
+            .this_and_later(&opened, &ev, &wed, &cet(), &[], None)
+            .unwrap();
+        assert!(split.after.rrule.unwrap().contains("FREQ=WEEKLY"));
+
+        // from the first occurrence that is the whole series
+        let first = ev.when.clone();
+        let opened = Form::from_event(&ev, Some(&first), &cet());
+        let mut f = opened.clone();
+        f.title = "x".into();
+        assert!(f
+            .this_and_later(&opened, &ev, &first, &cet(), &[], None)
+            .is_err());
     }
 }

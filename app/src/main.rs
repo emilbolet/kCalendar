@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use chrono::{Datelike, Duration, Local, Months, NaiveDate, NaiveDateTime, Timelike};
-use edit_window::{Hooks, OnDelete, OnSave, OnSaveOne, People, Target};
+use edit_window::{Hooks, OnDelete, OnSave, OnSaveLater, OnSaveOne, People, Target};
 use editor::Form;
 use kcalendar_core::api::InfomaniakApi;
 use kcalendar_core::model::Calendar;
@@ -331,13 +331,15 @@ const ONLY_THIS: i32 = 2;
 
 /// "This and later": the series ends before the occurrence, a new one (and the later occurrences'
 /// own changes) starts there. Local only; the sync engine pushes it.
-fn save_split(store: &Store, id: i64, split: &recur::Split, notify: bool) -> Result<()> {
-    let req = PushRequest {
-        notify,
+/// "This and later": the series `id` ends before the split, the new series is stored with `req`
+/// (the old one with its `notify` only), the later exceptions are queued on it.
+fn save_split(store: &Store, id: i64, split: &recur::Split, req: &PushRequest) -> Result<()> {
+    let before = PushRequest {
+        notify: req.notify,
         kmeet: None,
     };
-    store.save_local_with(Some(id), &split.before, &req)?;
-    let new_id = store.save_local_with(None, &split.after, &req)?;
+    store.save_local_with(Some(id), &split.before, &before)?;
+    let new_id = store.save_local_with(None, &split.after, req)?;
     for op in &split.after_ops {
         store.change_occurrence(new_id, op, false)?;
     }
@@ -750,11 +752,20 @@ fn main() -> Result<()> {
             Ok(())
         })
     };
+    let on_save_later: OnSaveLater = {
+        let (store, changed) = (store.clone(), changed.clone());
+        Rc::new(move |id, split, req| {
+            save_split(&store, id, split, req)?;
+            changed();
+            Ok(())
+        })
+    };
     let hooks = {
         let settings = settings.clone();
         Rc::new(move || Hooks {
             on_save: on_save.clone(),
             on_save_one: on_save_one.clone(),
+            on_save_later: on_save_later.clone(),
             on_delete: on_delete.clone(),
             default_reminder: settings.borrow().default_reminder,
         })
@@ -1048,7 +1059,13 @@ fn main() -> Result<()> {
             let (id, store) = (p.id, state.borrow().store.clone());
             let done = match (which, p.one, p.later) {
                 (ONLY_THIS, Some(op), _) => store.change_occurrence(id, &op, notify),
-                (THIS_AND_LATER, _, Some(split)) => save_split(&store, id, &split, notify),
+                (THIS_AND_LATER, _, Some(split)) => {
+                    let req = PushRequest {
+                        notify,
+                        kmeet: None,
+                    };
+                    save_split(&store, id, &split, &req)
+                }
                 _ => {
                     let req = PushRequest {
                         notify,

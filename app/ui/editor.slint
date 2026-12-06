@@ -160,7 +160,9 @@ export component EditorWindow inherits Window {
     in-out property <bool> ask-scope;
     in property <bool> can-one;
     // the answer: true only the occurrence that was opened, false every one
-    callback save-as(bool);
+    in property <bool> can-later;
+    // 0 all, 1 this and later, 2 only this one
+    callback save-as(int);
     callback cancel();
 
     forward-focus: title-edit;
@@ -523,7 +525,7 @@ export component EditorWindow inherits Window {
             if root.ask-scope && !root.confirm-delete: VerticalLayout {
                 spacing: 8px;
                 Text {
-                    text: "“" + (root.title-text == "" ? "New event" : root.title-text) + "” repeats. Save the changes for this occurrence only, or for all of them?";
+                    text: "“" + (root.title-text == "" ? "New event" : root.title-text) + "” repeats. Which occurrences get the changes?";
                     color: Palette.foreground;
                     font-size: 13px;
                     font-weight: 700;
@@ -538,12 +540,16 @@ export component EditorWindow inherits Window {
                     }
                     if root.can-one: Button {
                         text: "Only this one";
-                        clicked => { root.save-as(true); }
+                        clicked => { root.save-as(2); }
+                    }
+                    if root.can-later: Button {
+                        text: "This and later";
+                        clicked => { root.save-as(1); }
                     }
                     Button {
                         text: "All";
                         primary: true;
-                        clicked => { root.save-as(false); }
+                        clicked => { root.save-as(0); }
                     }
                 }
             }
