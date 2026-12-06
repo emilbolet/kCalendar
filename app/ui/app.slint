@@ -29,6 +29,8 @@ export struct MoveQuestion {
     action: string,
     // a repeating event: move only the dragged occurrence ("Only this one"), else empty
     one: string,
+    // a repeating event, not its first occurrence: move it and the later ones ("This and later")
+    later: string,
 }
 
 // A toolbar button that shows whether it is the active choice.
@@ -110,8 +112,9 @@ export component AppWindow inherits Window {
     // asked after a drag when the event repeats or has participants (Rust fills it, then shows it)
     in property <MoveQuestion> move-question;
     in-out property <bool> move-asking;
-    // the answer: move it (and tell the participants; only the dragged occurrence), or leave it
-    callback move-confirmed(bool, bool);
+    // the answer: move it (tell the participants; which occurrences: 0 all, 1 this and later,
+    // 2 only this one), or leave it
+    callback move-confirmed(bool, int);
     callback move-cancelled();
     // from the tray or a second start: 0 open, 1 new event, 2 sync now, 3 quit (tray::Command)
     callback tray-command(int);
@@ -367,7 +370,7 @@ export component AppWindow inherits Window {
         // the window behind does not take clicks while asking
         TouchArea { }
         Rectangle {
-            width: 380px;
+            width: 460px;
             height: ask.preferred-height;
             background: Palette.background;
             border-radius: 8px;
@@ -404,7 +407,14 @@ export component AppWindow inherits Window {
                         text: root.move-question.one;
                         clicked => {
                             root.move-asking = false;
-                            root.move-confirmed(root.move-question.notify-label != "" && root.tell-moved, true);
+                            root.move-confirmed(root.move-question.notify-label != "" && root.tell-moved, 2);
+                        }
+                    }
+                    if root.move-question.later != "": Button {
+                        text: root.move-question.later;
+                        clicked => {
+                            root.move-asking = false;
+                            root.move-confirmed(root.move-question.notify-label != "" && root.tell-moved, 1);
                         }
                     }
                     Button {
@@ -412,7 +422,7 @@ export component AppWindow inherits Window {
                         primary: true;
                         clicked => {
                             root.move-asking = false;
-                            root.move-confirmed(root.move-question.notify-label != "" && root.tell-moved, false);
+                            root.move-confirmed(root.move-question.notify-label != "" && root.tell-moved, 0);
                         }
                     }
                 }

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use anyhow::Result;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
-use kcalendar_core::model::{Calendar, Contact, Event, KmeetOptions, Profile, When};
+use kcalendar_core::model::{Calendar, Contact, Event, KmeetOptions, OccurrenceOp, Profile, When};
 use kcalendar_core::reminders;
 use kcalendar_core::store::PushRequest;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -32,6 +32,8 @@ pub struct People {
 pub struct Editor {
     win: EditorWindow,
     target: Target,
+    /// The form as it was opened: what changed, and for "only this one" what may.
+    opened: Form,
     people: People,
     /// Participants' addresses as shown, and the contact suggestions shown (addresses).
     guests: Vec<String>,
@@ -46,6 +48,36 @@ pub struct Editor {
 }
 
 impl Editor {
+    /// The form as filled in, a typed address not added yet included; `None` (and the message
+    /// shown) when that address is not one.
+    fn read(&mut self) -> Option<Form> {
+        if !self.win.get_guest_text().trim().is_empty() {
+            self.add_typed();
+            if !self.win.get_error().is_empty() {
+                return None;
+            }
+        }
+        let mut f = read_form(&self.win, &self.cals);
+        f.guests = self.guests.clone();
+        Some(f)
+    }
+
+    /// Saves `f` as the event (for a series: every occurrence). Nothing changed: nothing saved.
+    fn save_all(&self, f: Form, on_save: &OnSave) -> Result<(), String> {
+        let t = &self.target;
+        let ev = f.to_event(t.orig.as_ref(), t.occurrence.as_ref(), &Local)?;
+        let (ev, req) = f.finish(
+            ev,
+            t.orig.as_ref(),
+            &self.people.contacts,
+            self.people.me.as_ref(),
+        );
+        if t.orig.as_ref() == Some(&ev) && req == PushRequest::default() {
+            return Ok(());
+        }
+        on_save(t.id, &ev, &req).map_err(|e| format!("Could not save: {e:#}"))
+    }
+
     fn show_guests(&self) {
         let known = self
             .target
@@ -164,11 +196,14 @@ impl Editor {
 pub type OnSave = Rc<dyn Fn(Option<i64>, &Event, &PushRequest) -> Result<()>>;
 /// Deletes a stored event (all of it, when it repeats): `(local_id, tell the participants)`.
 pub type OnDelete = Rc<dyn Fn(i64, bool) -> Result<()>>;
+/// One occurrence of a series saved alone (the series' id, the change, tell the participants).
+pub type OnSaveOne = Rc<dyn Fn(i64, &OccurrenceOp, bool) -> Result<()>>;
 
 /// What the editor needs from the app besides the event.
 #[derive(Clone)]
 pub struct Hooks {
     pub on_save: OnSave,
+    pub on_save_one: OnSaveOne,
     pub on_delete: OnDelete,
     /// Minutes for the "Default" reminder of timed events (the preferences).
     pub default_reminder: i32,
@@ -320,6 +355,7 @@ impl Slot {
     ) -> Result<()> {
         let Hooks {
             on_save,
+            on_save_one,
             on_delete,
             default_reminder,
         } = hooks;
@@ -339,7 +375,7 @@ impl Slot {
         );
         win.set_note(
             if target.orig.as_ref().is_some_and(Event::is_recurring) {
-                "This is a repeating event: changes apply to all its occurrences."
+                "This is a repeating event: on Save you choose this occurrence only, or all."
             } else {
                 ""
             }
@@ -433,34 +469,50 @@ impl Slot {
             }
         });
 
-        let slot = self.clone();
+        let (slot, save) = (self.clone(), on_save.clone());
         win.on_save(move || {
             let mut guard = slot.0.borrow_mut();
             let Some(ed) = guard.as_mut() else { return };
-            // a typed address not added yet counts
-            if !ed.win.get_guest_text().trim().is_empty() {
-                ed.add_typed();
-                if !ed.win.get_error().is_empty() {
+            let Some(f) = ed.read() else { return };
+            let t = &ed.target;
+            if let (Some(orig), Some(occ)) = (&t.orig, &t.occurrence) {
+                // a repeating event: which occurrences? (nothing changed: nothing to ask)
+                if f == ed.opened {
+                    close(guard.take().expect("checked above"));
                     return;
                 }
+                let one = f.only_this(&ed.opened, orig, occ, &Local);
+                ed.win.set_can_one(one.is_ok());
+                ed.win.set_error("".into());
+                ed.win.set_ask_scope(true);
+                return;
             }
-            let mut f = read_form(&ed.win, &ed.cals);
-            f.guests = ed.guests.clone();
+            match ed.save_all(f, &save) {
+                Ok(()) => close(guard.take().expect("checked above")),
+                Err(msg) => ed.win.set_error(msg.into()),
+            }
+        });
+
+        let slot = self.clone();
+        win.on_save_as(move |only_this| {
+            let mut guard = slot.0.borrow_mut();
+            let Some(ed) = guard.as_mut() else { return };
+            ed.win.set_ask_scope(false);
+            let Some(mut f) = ed.read() else { return };
             let t = &ed.target;
-            let result = f
-                .to_event(t.orig.as_ref(), t.occurrence.as_ref(), &Local)
-                .and_then(|ev| {
-                    let (ev, req) = f.finish(
-                        ev,
-                        t.orig.as_ref(),
-                        &ed.people.contacts,
-                        ed.people.me.as_ref(),
-                    );
-                    if t.orig.as_ref() == Some(&ev) && req == PushRequest::default() {
-                        return Ok(()); // nothing changed
-                    }
-                    on_save(t.id, &ev, &req).map_err(|e| format!("Could not save: {e:#}"))
-                });
+            let result = match (t.id, &t.orig, &t.occurrence) {
+                (Some(id), Some(orig), Some(occ)) if only_this => {
+                    f.only_this(&ed.opened, orig, occ, &Local).and_then(|op| {
+                        let notify = f.notify && !orig.attendees.is_empty();
+                        on_save_one(id, &op, notify).map_err(|e| format!("Could not save: {e:#}"))
+                    })
+                }
+                (_, Some(orig), _) => {
+                    f.keep_series_texts(&ed.opened, orig);
+                    ed.save_all(f, &on_save)
+                }
+                _ => ed.save_all(f, &on_save),
+            };
             match result {
                 Ok(()) => close(guard.take().expect("checked above")),
                 Err(msg) => ed.win.set_error(msg.into()),
@@ -490,6 +542,7 @@ impl Slot {
         let guests = form.guests.clone();
         let editor = Editor {
             win,
+            opened: form.clone(),
             target,
             people,
             guests,

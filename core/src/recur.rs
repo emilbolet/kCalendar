@@ -242,6 +242,129 @@ pub fn end_before(ev: &Event, occurrence_day: NaiveDate) -> Option<String> {
     Some(parts.join(";"))
 }
 
+/// A series cut in two at one occurrence ("this and later"), see [`split`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Split {
+    /// The series, now ending the day before the occurrence.
+    pub before: Event,
+    /// A new series (no server id yet) from the moved occurrence on.
+    pub after: Event,
+    /// The later occurrences deleted or changed on their own, for the new series: to queue once it
+    /// is stored (a POST cannot carry them).
+    pub after_ops: Vec<OccurrenceOp>,
+}
+
+/// "This and later" for the occurrence `occ` of the series `ev`, moved to `new`: the series ends the
+/// day before (`end_before`) and a new one starts at the moved occurrence with the same rule (a
+/// COUNT less the occurrences before), the later exceptions moved along by as much. The server
+/// does the same for `scope: "next"` (docs/infomaniak-api.md). `None` for the first occurrence
+/// (that is the whole series) or one that cannot be named.
+pub fn split(ev: &Event, occ: &When, new: &When) -> Option<Split> {
+    let original = match moved_at(ev, occ) {
+        Some(m) => m.original,
+        None => occurrence_key(occ, &ev.when)?,
+    };
+    let cut = original.date();
+    let before_rule = end_before(ev, cut)?;
+    // how far it moves, on the wall clock of the series' zone
+    let (when, shift) = match (&ev.when, occ, new) {
+        (When::Timed { tz, .. }, When::Timed { start: o, .. }, When::Timed { start, end, .. }) => {
+            let z: Tz = tz.parse().ok()?;
+            let shift = start.with_timezone(&z).naive_local() - o.with_timezone(&z).naive_local();
+            let first = z
+                .from_local_datetime(&(original + shift))
+                .earliest()?
+                .with_timezone(&Utc);
+            let when = When::Timed {
+                start: first,
+                end: first + (*end - *start),
+                tz: tz.clone(),
+            };
+            (when, shift)
+        }
+        (When::AllDay { .. }, When::AllDay { start: o, .. }, When::AllDay { start, end }) => {
+            let shift = *start - *o;
+            let first = cut + shift;
+            let when = When::AllDay {
+                start: first,
+                end: first + (*end - *start),
+            };
+            (when, shift)
+        }
+        _ => return None,
+    };
+    let after_rule = rule_from(ev, cut)?;
+
+    let mut before = ev.clone();
+    before.rrule = Some(before_rule);
+    before.exceptions.removed.retain(|r| r.date() < cut);
+    before.exceptions.moved.retain(|m| m.original.date() < cut);
+
+    let mut after = ev.clone();
+    after.server_id = None;
+    after.when = when;
+    after.rrule = Some(after_rule);
+    after.exceptions = Default::default();
+    let mut after_ops: Vec<OccurrenceOp> = ev
+        .exceptions
+        .removed
+        .iter()
+        .filter(|r| r.date() >= cut)
+        .map(|r| OccurrenceOp::Delete {
+            original: *r + shift,
+        })
+        .collect();
+    // the moved occurrence itself starts the new series
+    after_ops.extend(
+        ev.exceptions
+            .moved
+            .iter()
+            .filter(|m| m.original.date() >= cut && m.original != original)
+            .map(|m| {
+                OccurrenceOp::Change(Moved {
+                    original: m.original + shift,
+                    ..m.clone()
+                })
+            }),
+    );
+    Some(Split {
+        before,
+        after,
+        after_ops,
+    })
+}
+
+/// The rule of `ev` for a series starting on `cut`: a COUNT less the occurrences before (deleted
+/// ones count: they are still the rule's). `None` when none are left.
+fn rule_from(ev: &Event, cut: NaiveDate) -> Option<String> {
+    let rule = ev.rrule.as_deref()?.trim().trim_start_matches("RRULE:");
+    let mut parts: Vec<String> = Vec::new();
+    for p in rule.split(';').filter(|p| !p.is_empty()) {
+        let (k, v) = p.split_once('=').unwrap_or((p, ""));
+        if !k.eq_ignore_ascii_case("COUNT") {
+            parts.push(p.to_string());
+            continue;
+        }
+        let count: usize = v.trim().parse().ok()?;
+        let mut plain = ev.clone();
+        plain.exceptions = Default::default();
+        let (first, zone) = match &ev.when {
+            When::Timed { start, tz, .. } => {
+                let z: Tz = tz.parse().ok()?;
+                (start.with_timezone(&z).date_naive(), z)
+            }
+            When::AllDay { start, .. } => (*start, Tz::UTC),
+        };
+        let done = occurrences(&plain, first, cut, &zone)
+            .iter()
+            .filter(|w| occurrence_key(w, &ev.when).is_some_and(|k| k.date() < cut))
+            .count();
+        let left = count.checked_sub(done).filter(|n| *n > 0)?;
+        parts.push(format!("{k}={left}"));
+    }
+    Some(parts.join(";"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +602,58 @@ mod tests {
             panic!("a change")
         };
         assert_eq!((m.original, m.title.as_str()), (wed, "own"));
+    }
+
+    #[test]
+    fn split_this_and_later() {
+        // daily 10:00, 5 times from Tuesday 1 December; Thursday deleted, Friday moved to 16:00
+        let mut ev = timed(12, 1, 10, 60, Some("FREQ=DAILY;COUNT=5"));
+        ev.exceptions
+            .removed
+            .push(d(12, 3).and_hms_opt(10, 0, 0).unwrap());
+        let friday = timed(12, 4, 16, 60, None).when;
+        ev.exceptions.moved.push(Moved {
+            original: d(12, 4).and_hms_opt(10, 0, 0).unwrap(),
+            when: friday.clone(),
+            title: "own".into(),
+            location: String::new(),
+            description: String::new(),
+        });
+        let occs = occurrences(&ev, d(11, 30), d(12, 7), &cph());
+        assert_eq!(
+            starts(&occs),
+            ["12-01 10:00", "12-02 10:00", "12-04 16:00", "12-05 10:00"]
+        );
+        assert!(
+            split(&ev, &occs[0], &timed(12, 1, 12, 60, None).when).is_none(),
+            "the first: all"
+        );
+
+        // Wednesday and later two hours later
+        let sp = split(&ev, &occs[1], &timed(12, 2, 12, 60, None).when).unwrap();
+        assert_eq!(
+            sp.before.rrule.as_deref(),
+            Some("FREQ=DAILY;UNTIL=20261201T235959Z")
+        );
+        assert!(
+            sp.before.exceptions.is_empty(),
+            "the later exceptions go with the new series"
+        );
+        assert_eq!(
+            starts(&occurrences(&sp.before, d(11, 30), d(12, 7), &cph())),
+            ["12-01 10:00"]
+        );
+        assert_eq!(sp.after.server_id, None);
+        assert_eq!(sp.after.rrule.as_deref(), Some("FREQ=DAILY;COUNT=4"));
+        let mut after = sp.after.clone();
+        for op in &sp.after_ops {
+            after.exceptions.apply(op);
+        }
+        assert_eq!(
+            starts(&occurrences(&after, d(11, 30), d(12, 7), &cph())),
+            ["12-02 12:00", "12-04 16:00", "12-05 12:00"],
+            "Thursday still deleted, Friday still at its own time"
+        );
+        assert_eq!(after.exceptions.moved[0].title, "own");
     }
 }

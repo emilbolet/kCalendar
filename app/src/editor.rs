@@ -6,8 +6,9 @@ use chrono::{
 };
 use kcalendar_core::model::{
     build_attendees, local_timezone, random_kmeet_url, Attendee, Contact, Event, KmeetOptions,
-    Profile, When,
+    OccurrenceOp, Profile, When,
 };
+use kcalendar_core::recur;
 use kcalendar_core::store::PushRequest;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -575,6 +576,77 @@ pub fn slot_start(first: NaiveDate, day: i64, hour: f32) -> NaiveDateTime {
     (first + Duration::days(day)).and_time(NaiveTime::MIN) + Duration::minutes(30 * half_hours)
 }
 
+/// The series `ev` as its occurrence `occ` shows it: an occurrence changed on its own has its own
+/// title, place and notes. The editor's form starts from this.
+pub fn as_shown(ev: &Event, occ: &When) -> Event {
+    let mut shown = ev.clone();
+    if let Some(m) = recur::moved_at(ev, occ) {
+        shown.title = m.title.clone();
+        shown.location = m.location.clone();
+        shown.description = m.description.clone();
+    }
+    shown
+}
+
+/// What only one occurrence can have of its own: title, place, notes and times. The rest of the
+/// form is the series'.
+const SERIES_ONLY: &str = "Only this one can change the title, place, notes and times. The repeat, \
+     participants, calendar, meeting and reminder belong to the whole series: choose All for those.";
+
+impl Form {
+    /// The form saved for the occurrence `occ` of the series `orig` alone ("only this one").
+    /// `opened` is the form as it was opened; changes beyond what one occurrence can have are
+    /// refused with a message.
+    pub fn only_this<Z: TimeZone>(
+        &self,
+        opened: &Form,
+        orig: &Event,
+        occ: &When,
+        zone: &Z,
+    ) -> Result<OccurrenceOp, String> {
+        fn series_part(f: &Form) -> (&Repeat, &Ends, i64, &Vec<String>, bool, Option<i32>) {
+            (
+                &f.repeat,
+                &f.ends,
+                f.calendar_id,
+                &f.guests,
+                f.kmeet,
+                f.reminder,
+            )
+        }
+        if series_part(self) != series_part(opened) {
+            return Err(SERIES_ONLY.into());
+        }
+        // with no occurrence given, `to_event` keeps the form's times as they are
+        let when = self.to_event(Some(orig), None, zone)?.when;
+        match recur::only_this(orig, occ, Some(&when)) {
+            Some(OccurrenceOp::Change(mut m)) => {
+                m.title = match self.title.trim() {
+                    "" => "New event".into(),
+                    t => t.to_string(),
+                };
+                m.location = self.location.trim().to_string();
+                m.description = self.notes.clone();
+                Ok(OccurrenceOp::Change(m))
+            }
+            _ => Err("This occurrence cannot be changed on its own.".into()),
+        }
+    }
+
+    /// For "All" from an occurrence that has texts of its own: texts left as opened stay the series'.
+    pub fn keep_series_texts(&mut self, opened: &Form, orig: &Event) {
+        if self.title == opened.title {
+            self.title = orig.title.clone();
+        }
+        if self.location == opened.location {
+            self.location = orig.location.clone();
+        }
+        if self.notes == opened.notes {
+            self.notes = orig.description.clone();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -916,6 +988,57 @@ mod tests {
         assert_eq!(
             guest_line("x@y.dk", &known, &[]),
             ("x@y.dk".into(), String::new(), "new".into())
+        );
+    }
+
+    #[test]
+    fn only_this_occurrence_from_the_form() {
+        let ev = event(Some("FREQ=DAILY"));
+        let wed = When::Timed {
+            start: at(12, 2, 9, 30),
+            end: at(12, 2, 9, 45),
+            tz: "Europe/Copenhagen".into(),
+        };
+        let opened = Form::from_event(&as_shown(&ev, &wed), Some(&wed), &cet());
+        let mut f = opened.clone();
+        f.title = "Stand-up (moved)".into();
+        f.start_time = "11:00".into();
+        f.end_time = "11:15".into();
+        let Ok(OccurrenceOp::Change(m)) = f.only_this(&opened, &ev, &wed, &cet()) else {
+            panic!("a change")
+        };
+        assert_eq!(
+            m.original,
+            d(12, 2).and_hms_opt(9, 30, 0).unwrap(),
+            "named by its start from the rule"
+        );
+        assert_eq!(m.title, "Stand-up (moved)");
+        assert_eq!(m.location, "Room 2");
+        assert_eq!(
+            m.when,
+            When::Timed {
+                start: at(12, 2, 11, 0),
+                end: at(12, 2, 11, 15),
+                tz: "Europe/Copenhagen".into()
+            }
+        );
+
+        // the repeat is the series': refused
+        let mut g = f.clone();
+        g.repeat = Repeat::Weekly;
+        assert!(g.only_this(&opened, &ev, &wed, &cet()).is_err());
+
+        // opened again, it shows its own title; "All" with that title untouched keeps the series'
+        let mut ev2 = ev.clone();
+        ev2.exceptions.apply(&OccurrenceOp::Change(m.clone()));
+        let reopened = Form::from_event(&as_shown(&ev2, &m.when), Some(&m.when), &cet());
+        assert_eq!(reopened.title, "Stand-up (moved)");
+        let mut all = reopened.clone();
+        all.notes = "new notes".into();
+        all.keep_series_texts(&reopened, &ev2);
+        assert_eq!(
+            (all.title.as_str(), all.notes.as_str()),
+            ("Stand-up", "new notes")
         );
     }
 }

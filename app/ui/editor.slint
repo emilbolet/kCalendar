@@ -156,6 +156,11 @@ export component EditorWindow inherits Window {
     // the start date, time or all-day changed: Rust moves the end and relabels the repeat choices
     callback start-changed();
     callback save();
+    // a repeating event: after Save, Rust asks which occurrences (Only this one only when allowed)
+    in-out property <bool> ask-scope;
+    in property <bool> can-one;
+    // the answer: true only the occurrence that was opened, false every one
+    callback save-as(bool);
     callback cancel();
 
     forward-focus: title-edit;
@@ -515,7 +520,35 @@ export component EditorWindow inherits Window {
                 }
             }
 
-            if !root.confirm-delete: HorizontalLayout {
+            if root.ask-scope && !root.confirm-delete: VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: "“" + (root.title-text == "" ? "New event" : root.title-text) + "” repeats. Save the changes for this occurrence only, or for all of them?";
+                    color: Palette.foreground;
+                    font-size: 13px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    Button {
+                        text: "Back";
+                        clicked => { root.ask-scope = false; }
+                    }
+                    if root.can-one: Button {
+                        text: "Only this one";
+                        clicked => { root.save-as(true); }
+                    }
+                    Button {
+                        text: "All";
+                        primary: true;
+                        clicked => { root.save-as(false); }
+                    }
+                }
+            }
+
+            if !root.confirm-delete && !root.ask-scope: HorizontalLayout {
                 spacing: 8px;
                 vertical-stretch: 0;
                 if !root.is-new: Button {

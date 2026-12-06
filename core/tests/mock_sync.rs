@@ -749,3 +749,120 @@ fn occurrences_changed_here_are_pushed() {
     run_once(&fresh, &api).unwrap();
     assert_eq!(shown(&fresh), expected, "what another computer reads");
 }
+
+/// "This and later" moved two hours from Wednesday: the series ends on Tuesday, a new one (POST)
+/// starts Wednesday at 12:00 and keeps a later occurrence deleted (queued before it has an id).
+#[test]
+fn series_split_this_and_later() {
+    use kcalendar_core::model::OccurrenceOp;
+    use kcalendar_core::recur;
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let store = Store::open_in_memory().unwrap();
+    let cph = chrono_tz::Europe::Copenhagen;
+    let monday = {
+        let t = (Utc::now() + Duration::days(14)).date_naive();
+        t - Duration::days(chrono::Datelike::weekday(&t).num_days_from_monday() as i64)
+    };
+    let naive = |days: i64, h: u32| {
+        (monday + Duration::days(days))
+            .and_hms_opt(h, 0, 0)
+            .unwrap()
+    };
+    let wall = |days: i64, h: u32| naive(days, h).format("%Y-%m-%d %H:%M:%S").to_string();
+    let id = api
+        .create_event(&serde_json::json!({
+            "calendar_id": 101, "title": "Split me", "fullday": false, "rrule": "FREQ=DAILY;COUNT=5",
+            "start": wall(0, 10), "end": wall(0, 11),
+            "timezone_start": "Europe/Copenhagen", "timezone_end": "Europe/Copenhagen",
+        }))
+        .unwrap();
+    run_once(&store, &api).unwrap();
+    let row = store.by_server_id(id).unwrap().unwrap();
+    // Thursday deleted on its own first
+    store
+        .change_occurrence(
+            row.local_id,
+            &OccurrenceOp::Delete {
+                original: naive(3, 10),
+            },
+            false,
+        )
+        .unwrap();
+    run_once(&store, &api).unwrap();
+
+    let row = store.by_server_id(id).unwrap().unwrap();
+    let week = recur::occurrences(&row.event, monday, monday + Duration::days(7), &cph);
+    assert_eq!(week.len(), 4);
+    let at = |days: i64, h: u32| {
+        chrono::TimeZone::from_local_datetime(&cph, &naive(days, h))
+            .unwrap()
+            .with_timezone(&Utc)
+    };
+    let new = When::Timed {
+        start: at(2, 12),
+        end: at(2, 13),
+        tz: "Europe/Copenhagen".into(),
+    };
+    let split = recur::split(&row.event, &week[2], &new).expect("not the first");
+    // as the app's save_split does
+    store
+        .save_local_with(Some(row.local_id), &split.before, &PushRequest::default())
+        .unwrap();
+    let new_id = store
+        .save_local_with(None, &split.after, &PushRequest::default())
+        .unwrap();
+    for op in &split.after_ops {
+        store.change_occurrence(new_id, op, false).unwrap();
+    }
+    run_once(&store, &api).unwrap();
+    assert!(store.dirty_events().unwrap().is_empty(), "all pushed");
+
+    let shown: Vec<String> = {
+        let mut all: Vec<(chrono::DateTime<Utc>, String)> = Vec::new();
+        for r in store.events().unwrap() {
+            if !r.event.title.starts_with("Split me") {
+                continue;
+            }
+            assert!(r.error.is_none(), "refused: {:?}", r.error);
+            for w in recur::occurrences(&r.event, monday, monday + Duration::days(7), &cph) {
+                let When::Timed { start, .. } = w else {
+                    panic!("timed")
+                };
+                all.push((start, r.event.server_id.unwrap().to_string()));
+            }
+        }
+        all.sort();
+        all.iter()
+            .map(|(s, _)| s.with_timezone(&cph).format("%a %H:%M").to_string())
+            .collect()
+    };
+    assert_eq!(shown, ["Mon 10:00", "Tue 10:00", "Wed 12:00", "Fri 12:00"]);
+    // what another computer reads
+    let fresh = Store::open_in_memory().unwrap();
+    run_once(&fresh, &api).unwrap();
+    let series: Vec<_> = fresh
+        .events()
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.event.title == "Split me")
+        .collect();
+    assert_eq!(series.len(), 2, "two series on the server");
+    let mut starts: Vec<String> = series
+        .iter()
+        .flat_map(|r| recur::occurrences(&r.event, monday, monday + Duration::days(7), &cph))
+        .map(|w| match w {
+            When::Timed { start, .. } => start.with_timezone(&cph).format("%a %H:%M").to_string(),
+            _ => panic!("timed"),
+        })
+        .collect();
+    starts.sort_by_key(|s| {
+        ["Mon", "Tue", "Wed", "Thu", "Fri"]
+            .iter()
+            .position(|d| s.starts_with(d))
+    });
+    assert_eq!(starts, ["Mon 10:00", "Tue 10:00", "Wed 12:00", "Fri 12:00"]);
+}

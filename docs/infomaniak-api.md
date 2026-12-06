@@ -182,7 +182,6 @@ all-day event and dragging it, a meeting with a kMeet room, deleting each one (t
 
 - The exact largest `from`–`to` range (between 31 and 92 days).
 - Whether the calendar list is `data.calendars[]` or `data[]` (`api.calendars` accepts both).
-- How to write a single-occurrence change or deletion (reading them is known, see above).
 - UNTIL: written as `UNTIL=YYYYMMDDT235959Z` (the day before the cut), as the Python app did against
   the real API. Read leniently: a bare date or a wall clock without `Z` is normalised to UTC.
 - `alarms` format (`[]` in the probe; preserved as-is, not interpreted).

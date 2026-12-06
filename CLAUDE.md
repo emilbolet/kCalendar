@@ -96,10 +96,12 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
   event's own zone (wall clock survives DST). Occurrences deleted or changed on the web are read into
   `Event::exceptions` (deleted from the series' GET, changed from the list's `specific_oc` items) and
   applied there; `recur::moved_at` gives a changed one's own texts. "Only this one" (drag question,
-  card's delete) = `recur::only_this` → `Store::change_occurrence`: the exceptions change locally and
+  card's delete, editor via `Form::only_this`) = `recur::only_this` → `Store::change_occurrence`: the exceptions change locally and
   an `OccurrenceOp` is queued (`occurrence_ops`; the row counts as dirty, `apply_server` leaves it
   alone); the push sends it with `scope: "one"` (DELETE / PUT), never the series. Without `scope`
-  the server acts on the whole series.
+  the server acts on the whole series. Moving "this and later" = `recur::split`: the series ends
+  the day before (UNTIL), a new one is POSTed from there (COUNT reduced), later exceptions are
+  queued on it as ops (they go once it has an id). The editor's form opens from `editor::as_shown`.
 - **Read-only calendars** (`permission` not owner/write): never push to them.
 - Slint: keep pixel maths in `.slint`, logic and layout decisions in Rust (`week.rs`), tested.
 - Drags (timegrid.slint, month.slint): a press becomes a drag after 5 px; the box stays put and a
@@ -142,10 +144,9 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 
 ## Not done yet (roadmap, roughly in order)
 
-1. Recurrence: "only this one" from the editor (texts and times of one occurrence: an
-   `OccurrenceOp::Change`); moving "this and later" (`scope: "next"` splits the series on the server,
-   see docs/infomaniak-api.md; deleting this and later is done with `recur::end_before`).
-2. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
+1. Tasks (the calendar's to-dos, `/pim/task`).
+2. Recurrence: "this and later" from the editor (only drags split a series so far).
+3. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
    the details card; Windows/macOS notifications have no buttons yet.
-3. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
-4. Packaging: Windows installer, macOS .app (signing/notarisation). The .deb is done (`make deb`).
+4. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
+5. Packaging: Windows installer, macOS .app (signing/notarisation). The .deb is done (`make deb`).

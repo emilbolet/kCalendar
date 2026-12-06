@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use chrono::{Datelike, Duration, Local, Months, NaiveDate, NaiveDateTime, Timelike};
-use edit_window::{Hooks, OnDelete, OnSave, People, Target};
+use edit_window::{Hooks, OnDelete, OnSave, OnSaveOne, People, Target};
 use editor::Form;
 use kcalendar_core::api::InfomaniakApi;
 use kcalendar_core::model::Calendar;
@@ -56,13 +56,8 @@ struct State {
     /// The occurrence whose details card is open.
     selected: Option<(i64, When)>,
     /// A dragged event waiting for the answer to "move all?" / "tell the participants?".
-    /// A drag waiting for the answer: the event moved as a whole, and (a series) the dragged
-    /// occurrence moved alone.
-    pending_move: Option<(
-        i64,
-        kcalendar_core::model::Event,
-        Option<kcalendar_core::model::OccurrenceOp>,
-    )>,
+    /// A drag waiting for the answer.
+    pending_move: Option<PendingMove>,
 }
 
 fn color_of((r, g, b): (u8, u8, u8)) -> Color {
@@ -275,9 +270,33 @@ fn card(row: &StoredEvent, occ: &When, cals: &[Calendar]) -> Details {
     }
 }
 
-/// Which occurrences a delete from the details card is for (its `int`; 0 is every one).
-const DELETE_THIS_AND_LATER: i32 = 1;
-const DELETE_ONLY_THIS: i32 = 2;
+/// A drag waiting for the answer: the event moved as a whole, and for a series the dragged
+/// occurrence moved alone (`one`) or with the later ones (`later`).
+struct PendingMove {
+    id: i64,
+    all: kcalendar_core::model::Event,
+    one: Option<kcalendar_core::model::OccurrenceOp>,
+    later: Option<recur::Split>,
+}
+
+/// Which occurrences a move or a delete is for (the `int` of the questions; 0 is every one).
+const THIS_AND_LATER: i32 = 1;
+const ONLY_THIS: i32 = 2;
+
+/// "This and later": the series ends before the occurrence, a new one (and the later occurrences'
+/// own changes) starts there. Local only; the sync engine pushes it.
+fn save_split(store: &Store, id: i64, split: &recur::Split, notify: bool) -> Result<()> {
+    let req = PushRequest {
+        notify,
+        kmeet: None,
+    };
+    store.save_local_with(Some(id), &split.before, &req)?;
+    let new_id = store.save_local_with(None, &split.after, &req)?;
+    for op in &split.after_ops {
+        store.change_occurrence(new_id, op, false)?;
+    }
+    Ok(())
+}
 
 /// Delete from the details card: the whole event; the series from `occ` on (ending its rule the
 /// day before); or only `occ`. `notify` tells the participants. Local only; the sync engine pushes
@@ -286,12 +305,12 @@ fn delete(store: &Store, id: i64, occ: &When, which: i32, notify: bool) -> Resul
     let Some(row) = store.event(id)? else {
         return Ok(());
     };
-    if which == DELETE_ONLY_THIS && row.event.is_recurring() {
+    if which == ONLY_THIS && row.event.is_recurring() {
         if let Some(op) = recur::only_this(&row.event, occ, None) {
             return store.change_occurrence(id, &op, notify);
         }
     }
-    let cut = (which == DELETE_THIS_AND_LATER)
+    let cut = (which == THIS_AND_LATER)
         .then(|| recur::end_before(&row.event, details::occurrence_day(occ)))
         .flatten();
     match cut {
@@ -677,10 +696,19 @@ fn main() -> Result<()> {
             Ok(())
         })
     };
+    let on_save_one: OnSaveOne = {
+        let (store, changed) = (store.clone(), changed.clone());
+        Rc::new(move |id, op, notify| {
+            store.change_occurrence(id, op, notify)?;
+            changed();
+            Ok(())
+        })
+    };
     let hooks = {
         let settings = settings.clone();
         Rc::new(move || Hooks {
             on_save: on_save.clone(),
+            on_save_one: on_save_one.clone(),
             on_delete: on_delete.clone(),
             default_reminder: settings.borrow().default_reminder,
         })
@@ -816,6 +844,10 @@ fn main() -> Result<()> {
                 .is_recurring()
                 .then(|| recur::only_this(&row.event, &when, Some(&new)))
                 .flatten();
+            let later = ev
+                .is_recurring()
+                .then(|| recur::split(&row.event, &when, &new))
+                .flatten();
             let notify_label = details::notify_label(&ev.attendees);
             if ev.is_recurring() || !notify_label.is_empty() {
                 let title = if ev.title.trim().is_empty() {
@@ -825,7 +857,7 @@ fn main() -> Result<()> {
                 };
                 ui.set_move_question(MoveQuestion {
                     text: if ev.is_recurring() {
-                        format!("“{title}” repeats. Move only this occurrence, or all of them?")
+                        format!("“{title}” repeats. Which occurrences move?")
                     } else {
                         format!("Move “{title}”?")
                     }
@@ -833,8 +865,19 @@ fn main() -> Result<()> {
                     notify_label: notify_label.into(),
                     action: if ev.is_recurring() { "All" } else { "Move" }.into(),
                     one: if one.is_some() { "Only this one" } else { "" }.into(),
+                    later: if later.is_some() {
+                        "This and later"
+                    } else {
+                        ""
+                    }
+                    .into(),
                 });
-                s.pending_move = Some((id, ev, one));
+                s.pending_move = Some(PendingMove {
+                    id,
+                    all: ev,
+                    one,
+                    later,
+                });
                 ui.set_move_asking(true);
                 return;
             }
@@ -847,19 +890,20 @@ fn main() -> Result<()> {
     });
     ui.on_move_confirmed({
         let (state, changed) = (state.clone(), changed.clone());
-        move |notify, only_this| {
-            let Some((id, ev, one)) = state.borrow_mut().pending_move.take() else {
+        move |notify, which| {
+            let Some(p) = state.borrow_mut().pending_move.take() else {
                 return;
             };
-            let store = state.borrow().store.clone();
-            let done = match one.filter(|_| only_this) {
-                Some(op) => store.change_occurrence(id, &op, notify),
-                None => {
+            let (id, store) = (p.id, state.borrow().store.clone());
+            let done = match (which, p.one, p.later) {
+                (ONLY_THIS, Some(op), _) => store.change_occurrence(id, &op, notify),
+                (THIS_AND_LATER, _, Some(split)) => save_split(&store, id, &split, notify),
+                _ => {
                     let req = PushRequest {
                         notify,
                         kmeet: None,
                     };
-                    store.save_local_with(Some(id), &ev, &req).map(|_| ())
+                    store.save_local_with(Some(id), &p.all, &req).map(|_| ())
                 }
             };
             if let Err(e) = done {
@@ -893,7 +937,8 @@ fn main() -> Result<()> {
                     return;
                 }
             };
-            let form = Form::from_event(&row.event, Some(&occ), &Local);
+            // an occurrence changed on its own shows its own texts
+            let form = Form::from_event(&editor::as_shown(&row.event, &occ), Some(&occ), &Local);
             let target = Target {
                 id: Some(id),
                 occurrence: row.event.is_recurring().then_some(occ),
