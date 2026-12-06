@@ -2,7 +2,7 @@
 //! server-side deletions and merges concurrent edits field by field. It reports through a callback; the
 //! app turns that into a UI update on the UI thread (never touch the UI from here).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -13,7 +13,7 @@ use chrono::{DateTime, Datelike, Local, Months, NaiveDate};
 use serde_json::Value;
 
 use crate::api::{ApiError, InfomaniakApi};
-use crate::model::{local_timezone, random_kmeet_url, Contact, Event, Profile, When};
+use crate::model::{self, local_timezone, random_kmeet_url, Contact, Event, Moved, Profile, When};
 use crate::recur;
 use crate::store::{Store, StoredEvent};
 
@@ -321,10 +321,12 @@ fn push_one(store: &Store, api: &InfomaniakApi, row: &StoredEvent) -> Result<Opt
     };
     if let Some(fresh_raw) = fresh {
         let fresh_ev = Event::from_api(&fresh_raw)?;
-        let merged = match row.server_raw.as_ref().map(Event::from_api).transpose()? {
+        let mut merged = match row.server_raw.as_ref().map(Event::from_api).transpose()? {
             Some(base) => merge(ev, &base, &fresh_ev),
             None => ev.clone(),
         };
+        // the series' GET does not have its changed occurrences: keep the ones the list gave
+        merged.exceptions.moved = ev.exceptions.moved.clone();
         let mut body = merged.to_api(Some(&fresh_raw))?;
         notify(&mut body, &merged);
         api.update_event(fresh_ev.server_id.unwrap_or_default(), &body)?;
@@ -474,6 +476,13 @@ fn is_auth(e: &anyhow::Error) -> bool {
     matches!(e.downcast_ref::<ApiError>(), Some(ApiError::Auth))
 }
 
+/// What the list said about one event: its first item, and the occurrences changed elsewhere
+/// (`specific_oc`; a series' GET does not have them).
+struct Listed {
+    item: Value,
+    changed: Vec<Value>,
+}
+
 /// One calendar's events in the `windows` (each `[first, last)`), and the ones gone from the server.
 fn pull_calendar(
     store: &Store,
@@ -481,15 +490,19 @@ fn pull_calendar(
     cal: &crate::model::Calendar,
     windows: &[(NaiveDate, NaiveDate)],
 ) -> Result<()> {
-    let mut seen: HashSet<i64> = HashSet::new();
+    let mut listed: Vec<(i64, Listed)> = Vec::new();
+    let mut index: HashMap<i64, usize> = HashMap::new();
     for &(first, last) in windows {
-        pull_window(store, api, cal, first, last, &mut seen)?;
+        list_window(api, cal, first, last, &mut listed, &mut index)?;
+    }
+    for (id, l) in &listed {
+        pull_one(store, api, *id, l)?;
     }
     let inside = |d: NaiveDate| windows.iter().any(|&(a, b)| d >= a && d < b);
     // gone from the server: clean rows inside a window that the server no longer lists
     for row in store.synced_events(cal.id)? {
         let sid = row.event.server_id.unwrap_or_default();
-        if row.dirty || seen.contains(&sid) {
+        if row.dirty || index.contains_key(&sid) {
             continue;
         }
         if !row.event.is_recurring() {
@@ -507,7 +520,10 @@ fn pull_calendar(
         match api.event(sid) {
             Err(ApiError::NotFound) => store.forget(row.local_id)?,
             Ok(full) => match Event::from_api(&full) {
-                Ok(ev) => store.apply_server(&ev, &full)?,
+                Ok(mut ev) => {
+                    ev.exceptions.moved = row.event.exceptions.moved.clone();
+                    store.apply_server(&ev, &full)?
+                }
                 Err(e) => log::warn!("skipping event {sid}: {e:#}"),
             },
             Err(e) => return Err(e.into()),
@@ -516,14 +532,56 @@ fn pull_calendar(
     Ok(())
 }
 
-/// The events listed in `[first, last)`, fetched in chunks; their ids go into `seen`.
-fn pull_window(
-    store: &Store,
+/// The changed occurrences of `series` among the list's items, one per occurrence.
+fn moved_of(changed: &[Value], series: &When) -> Vec<Moved> {
+    let mut out: Vec<Moved> = Vec::new();
+    for m in changed
+        .iter()
+        .filter_map(|i| model::moved_occurrence(i, series))
+    {
+        if !out.iter().any(|o| o.original == m.original) {
+            out.push(m);
+        }
+    }
+    out.sort_by_key(|m| m.original);
+    out
+}
+
+/// One listed event: fetched (the list has no attendees and gives occurrences, not the series)
+/// unless it is unchanged since the last sync.
+fn pull_one(store: &Store, api: &InfomaniakApi, id: i64, l: &Listed) -> Result<()> {
+    let known = store.by_server_id(id)?;
+    let unchanged = known.as_ref().is_some_and(|k| {
+        k.server_raw.as_ref().is_some_and(|raw| {
+            !l.item["updated_at"].is_null() && raw["updated_at"] == l.item["updated_at"]
+        }) && moved_of(&l.changed, &k.event.when) == k.event.exceptions.moved
+    });
+    if unchanged {
+        return Ok(());
+    }
+    let full = match api.event(id) {
+        Ok(v) => v,
+        Err(ApiError::NotFound) => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    match Event::from_api(&full) {
+        Ok(mut ev) => {
+            ev.exceptions.moved = moved_of(&l.changed, &ev.when);
+            store.apply_server(&ev, &full)?
+        }
+        Err(e) => log::warn!("skipping event {id}: {e:#}"),
+    }
+    Ok(())
+}
+
+/// The events listed in `[first, last)`, fetched in chunks, added to `listed` (a series once).
+fn list_window(
     api: &InfomaniakApi,
     cal: &crate::model::Calendar,
     first: NaiveDate,
     last: NaiveDate,
-    seen: &mut HashSet<i64>,
+    listed: &mut Vec<(i64, Listed)>,
+    index: &mut HashMap<i64, usize>,
 ) -> Result<()> {
     let mut from = first;
     while from < last {
@@ -534,28 +592,18 @@ fn pull_window(
                 continue;
             };
             // recurring events come once per occurrence with the same id
-            if !seen.insert(id) {
-                continue;
-            }
-            let known = store.by_server_id(id)?;
-            let unchanged = known
-                .as_ref()
-                .and_then(|k| k.server_raw.as_ref())
-                .is_some_and(|raw| {
-                    !item["updated_at"].is_null() && raw["updated_at"] == item["updated_at"]
-                });
-            if unchanged {
-                continue;
-            }
-            // the list has no attendees and gives occurrences, not the series: fetch the event
-            let full = match api.event(id) {
-                Ok(v) => v,
-                Err(ApiError::NotFound) => continue,
-                Err(e) => return Err(e.into()),
-            };
-            match Event::from_api(&full) {
-                Ok(ev) => store.apply_server(&ev, &full)?,
-                Err(e) => log::warn!("skipping event {id}: {e:#}"),
+            let i = *index.entry(id).or_insert_with(|| {
+                listed.push((
+                    id,
+                    Listed {
+                        item: item.clone(),
+                        changed: Vec::new(),
+                    },
+                ));
+                listed.len() - 1
+            });
+            if item["specific_oc"].as_bool() == Some(true) {
+                listed[i].1.changed.push(item);
             }
         }
         from = to;
@@ -584,6 +632,7 @@ mod tests {
             meet_url: None,
             attendees: vec![],
             reminder_minutes: None,
+            exceptions: Default::default(),
         }
     }
 

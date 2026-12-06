@@ -107,26 +107,34 @@ pub fn layout(
             .unwrap_or(FALLBACK_COLOR);
         let editable = writable.contains(&ev.calendar_id);
         let error = row.error.is_some();
-        let mut title = if ev.title.is_empty() {
-            "(no title)".to_string()
-        } else {
-            ev.title.clone()
+        let title_of = |text: &str| {
+            let mut title = if text.is_empty() {
+                "(no title)".to_string()
+            } else {
+                text.to_string()
+            };
+            if ev.meet_url.is_some() {
+                title = format!("🎥\u{a0}{title}");
+            }
+            if ev.is_recurring() {
+                title.push_str(" ⟳");
+            }
+            title
         };
-        if ev.meet_url.is_some() {
-            title = format!("🎥\u{a0}{title}");
-        }
-        if ev.is_recurring() {
-            title.push_str(" ⟳");
-        }
         for when in recur::occurrences(ev, first, last, &Local) {
+            // an occurrence changed elsewhere has its own texts; a drag would move the whole series
+            let moved = recur::moved_at(ev, &when);
+            let title = title_of(moved.map_or(&ev.title, |m| &m.title));
+            let location = moved.map_or(&ev.location, |m| &m.location);
+            let editable = editable && moved.is_none();
             match &when {
                 When::Timed { start, end, .. } => {
                     let s = start.with_timezone(&Local).naive_local();
                     let e = end.with_timezone(&Local).naive_local();
                     let mut sub = format!("{} – {}", s.format("%H:%M"), e.format("%H:%M"));
-                    if !ev.location.is_empty() {
+                    if !location.is_empty() {
                         sub.push_str(" · ");
-                        sub.push_str(&ev.location);
+                        sub.push_str(location);
                     }
                     for i in 0..ndays {
                         let day = first + Duration::days(i as i64);
@@ -257,6 +265,7 @@ mod tests {
                 meet_url: None,
                 attendees: vec![],
                 reminder_minutes: None,
+                exceptions: Default::default(),
             },
             server_raw: None,
             dirty: false,
@@ -292,6 +301,42 @@ mod tests {
         assert_eq!((by_id(3).lane, by_id(3).lanes), (0, 1));
         assert_eq!(by_id(1).day, 1);
         assert_eq!(by_id(1).start_h, 13.0);
+    }
+
+    #[test]
+    fn occurrence_changed_elsewhere_has_its_own_title_and_does_not_drag() {
+        use kcalendar_core::model::{occurrence_key, Calendar, Moved};
+        let mut ev = timed(7, 1, 9, 0, 10, 0); // Tuesday 1 December, daily
+        ev.event.rrule = Some("FREQ=DAILY;COUNT=3".into());
+        let wednesday = timed(0, 2, 9, 0, 10, 0).event.when;
+        ev.event.exceptions.moved = vec![Moved {
+            original: occurrence_key(&wednesday, &ev.event.when).unwrap(),
+            when: timed(0, 2, 15, 0, 16, 0).event.when,
+            title: "own".into(),
+            location: "Room 9".into(),
+            description: String::new(),
+        }];
+        let cals = [Calendar {
+            id: 1,
+            name: "Work".into(),
+            color: String::new(),
+            is_default: true,
+            read_only: false,
+        }];
+        let (boxes, _) = layout(&[ev], &cals, monday(), 7);
+        let got: Vec<(usize, f32, &str, bool)> = boxes
+            .iter()
+            .map(|b| (b.day, b.start_h, b.title.as_str(), b.editable))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (1, 9.0, "e7 ⟳", true),
+                (2, 15.0, "own ⟳", false),
+                (3, 9.0, "e7 ⟳", true)
+            ]
+        );
+        assert!(boxes[1].subtitle.ends_with("Room 9"));
     }
 
     #[test]

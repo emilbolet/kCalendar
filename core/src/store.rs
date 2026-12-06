@@ -571,6 +571,7 @@ mod tests {
             meet_url: None,
             attendees: vec![],
             reminder_minutes: Some(10),
+            exceptions: Default::default(),
         }
     }
 

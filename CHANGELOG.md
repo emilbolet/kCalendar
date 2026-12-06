@@ -46,6 +46,9 @@
   all-day bars and timed events as dot, time and title, "+n more" when a day is full; a day number
   opens that day. Mini calendar sidebar with week numbers (hidden in narrow windows); the editor's
   date fields use the same calendar, with weeks from Monday.
+- Repeating events: occurrences deleted or changed on their own in the Infomaniak web app show as
+  such here (a deleted one is gone, a moved one at its new time with its own title and place). They
+  survive edits of the series here. Changing a single occurrence here is not possible yet.
 - Fixed: all-day events from Infomaniak were not read (they come as bare dates), and moving one made
   in kCalendar was refused.
 - Fixed: Infomaniak refused new events without a location ("The location field must be a string")

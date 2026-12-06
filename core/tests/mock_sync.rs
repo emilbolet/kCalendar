@@ -95,6 +95,7 @@ fn pull_then_push_create_update_delete() {
         meet_url: None,
         attendees: vec![],
         reminder_minutes: Some(5),
+        exceptions: Default::default(),
     };
     let id = store.save_local(None, &ev).unwrap();
     run_once(&store, &api).unwrap();
@@ -145,6 +146,7 @@ fn old_series_deleted_on_server_goes_away() {
         meet_url: None,
         attendees: vec![],
         reminder_minutes: None,
+        exceptions: Default::default(),
     };
     let sid = api.create_event(&series.to_api(None).unwrap()).unwrap();
     run_once(&store, &api).unwrap();
@@ -196,6 +198,7 @@ fn meeting(title: &str) -> Event {
         meet_url: None,
         attendees: vec![],
         reminder_minutes: None,
+        exceptions: Default::default(),
     }
 }
 
@@ -367,6 +370,7 @@ fn browsed_months_outside_the_window_are_synced() {
         meet_url: None,
         attendees: vec![],
         reminder_minutes: None,
+        exceptions: Default::default(),
     };
     let id = maker.save_local(None, &far).unwrap();
     run_once(&maker, &api).unwrap();
@@ -453,6 +457,7 @@ fn empty_location_and_null_fields_are_accepted() {
         meet_url: None,
         attendees: vec![],
         reminder_minutes: None,
+        exceptions: Default::default(),
     };
     let id = store.save_local(None, &ev).unwrap();
     let pushed = |store: &Store| {
@@ -535,4 +540,98 @@ fn all_day_events_are_read_and_moved() {
         (day + Duration::days(1)).format("%Y-%m-%d").to_string()
     );
     assert_eq!(on_server["fullday"], true);
+}
+
+/// Occurrences deleted or changed on their own in the web app (seen 2026-12-06): read, shown as
+/// such, and kept when the series is edited here.
+#[test]
+fn occurrences_changed_elsewhere_are_shown() {
+    use kcalendar_core::recur;
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let store = Store::open_in_memory().unwrap();
+    let monday = {
+        let t = (Utc::now() + Duration::days(14)).date_naive();
+        t - Duration::days(chrono::Datelike::weekday(&t).num_days_from_monday() as i64)
+    };
+    let wall = |days: i64, hm: &str| format!("{} {hm}:00", monday + Duration::days(days));
+    let id = api
+        .create_event(&serde_json::json!({
+            "calendar_id": 101, "title": "Daily", "fullday": false, "rrule": "FREQ=DAILY;COUNT=5",
+            "start": wall(0, "10:00"), "end": wall(0, "11:00"),
+            "timezone_start": "Europe/Copenhagen", "timezone_end": "Europe/Copenhagen",
+        }))
+        .unwrap();
+    let web = |body: serde_json::Value| {
+        ureq::post(&format!("{}/_mock/occurrence/{id}", mock.url))
+            .set("Authorization", "Bearer test-token")
+            .send_json(body)
+            .unwrap();
+    };
+    // Wednesday moved to 16:00 with its own title, Thursday deleted
+    web(
+        serde_json::json!({"change": wall(2, "10:00"), "start": wall(2, "16:00"),
+                           "end": wall(2, "17:00"), "title": "Daily (moved)"}),
+    );
+    web(serde_json::json!({"remove": wall(3, "10:00")}));
+
+    let shown = |store: &Store| -> Vec<(String, String)> {
+        let row = store.by_server_id(id).unwrap().expect("the series is read");
+        recur::occurrences(
+            &row.event,
+            monday,
+            monday + Duration::days(7),
+            &chrono_tz::Europe::Copenhagen,
+        )
+        .iter()
+        .map(|w| {
+            let title =
+                recur::moved_at(&row.event, w).map_or(row.event.title.clone(), |m| m.title.clone());
+            match w {
+                When::Timed { start, .. } => (
+                    start
+                        .with_timezone(&chrono_tz::Europe::Copenhagen)
+                        .format("%a %H:%M")
+                        .to_string(),
+                    title,
+                ),
+                _ => panic!("timed"),
+            }
+        })
+        .collect()
+    };
+    let expected = |series: &str| {
+        vec![
+            ("Mon 10:00".to_string(), series.to_string()),
+            ("Tue 10:00".to_string(), series.to_string()),
+            ("Wed 16:00".to_string(), "Daily (moved)".to_string()),
+            ("Fri 10:00".to_string(), series.to_string()),
+        ]
+    };
+    run_once(&store, &api).unwrap();
+    assert_eq!(shown(&store), expected("Daily"));
+
+    // renamed here: the series is sent, the web app's changes stay
+    let row = store.by_server_id(id).unwrap().unwrap();
+    let mut ev = row.event.clone();
+    ev.title = "Daily stand-up".into();
+    store.save_local(Some(row.local_id), &ev).unwrap();
+    assert_eq!(shown(&store), expected("Daily stand-up"), "before the push");
+    run_once(&store, &api).unwrap();
+    let row = store.by_server_id(id).unwrap().unwrap();
+    assert!(
+        row.error.is_none() && !row.dirty,
+        "refused: {:?}",
+        row.error
+    );
+    assert_eq!(shown(&store), expected("Daily stand-up"), "after the push");
+    run_once(&store, &api).unwrap();
+    assert_eq!(
+        shown(&store),
+        expected("Daily stand-up"),
+        "after the next pull"
+    );
 }

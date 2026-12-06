@@ -76,25 +76,36 @@ where
 {
     let ev = &row.event;
     let cal = cals.iter().find(|c| c.id == ev.calendar_id);
+    // an occurrence changed on its own elsewhere (the web app): its own texts
+    let moved = kcalendar_core::recur::moved_at(ev, occurrence);
+    let title = moved.map_or(&ev.title, |m| &m.title);
+    let location = moved.map_or(&ev.location, |m| &m.location);
+    let description = moved.map_or(&ev.description, |m| &m.description);
     let (status, status_is_error) = match (&row.error, row.dirty) {
         (Some(e), _) => (format!("⚠ Infomaniak refused the last change: {e}"), true),
         (None, true) => (
             "Saved on this computer – waiting to sync".to_string(),
             false,
         ),
+        _ if moved.is_some() => (
+            "This occurrence was changed on its own in Infomaniak. Edit and Delete here act on \
+             the whole series."
+                .to_string(),
+            false,
+        ),
         _ => (String::new(), false),
     };
     Details {
-        title: if ev.title.trim().is_empty() {
+        title: if title.trim().is_empty() {
             "(no title)".into()
         } else {
-            ev.title.clone()
+            title.clone()
         },
         color,
         when: when_text(occurrence, zone),
         repeat: ev.rrule.as_deref().map(describe_rule).unwrap_or_default(),
         calendar: cal.map(|c| c.display_name()).unwrap_or_default(),
-        location: ev.location.trim().to_string(),
+        location: location.trim().to_string(),
         meet_url: ev.meet_url.clone().unwrap_or_default(),
         people: ev
             .attendees
@@ -117,13 +128,15 @@ where
                 }
             })
             .collect(),
-        description: short_description(&ev.description),
+        description: short_description(description),
         status,
         status_is_error,
         can_edit: cal.is_some_and(|c| !c.read_only),
         can_discard: row.error.is_some(),
         recurring: ev.is_recurring(),
-        can_end_series_here: ev.is_recurring() && starts_later(occurrence, &ev.when),
+        can_end_series_here: ev.is_recurring()
+            && moved.is_none()
+            && starts_later(occurrence, &ev.when),
         notify_label: notify_label(&ev.attendees),
     }
 }
@@ -331,6 +344,7 @@ mod tests {
                     },
                 ],
                 reminder_minutes: None,
+                exceptions: Default::default(),
             },
             server_raw: None,
             dirty: false,

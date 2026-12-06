@@ -3,8 +3,8 @@
 //! Timed series are expanded in the event's own zone, so "every Monday 09:00 Europe/Copenhagen" stays at
 //! 09:00 across daylight-saving changes. All-day series are expanded on plain dates.
 //!
-//! Still unknown: how the API marks single-occurrence exceptions (see docs/infomaniak-api.md).
-//! Until that is known, every occurrence the rule produces is shown.
+//! Occurrences deleted or changed elsewhere (the web app) are applied from `Event::exceptions`:
+//! deleted ones are left out, changed ones show at their own times (see `moved_at` for their texts).
 
 use std::str::FromStr;
 
@@ -13,7 +13,7 @@ use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use rrule::RRuleSet;
 
-use crate::model::{Event, When};
+use crate::model::{occurrence_key, Event, Moved, When};
 
 /// The most occurrences one series yields for one window. A daily rule shows 7 in a week view.
 const LIMIT: u16 = 1000;
@@ -36,11 +36,38 @@ pub fn occurrences<Z: TimeZone>(
         return Some(ev.when.clone()).filter(overlaps).into_iter().collect();
     };
     match expand(&ev.when, rule, from, to, a, b) {
-        Ok(all) => all.into_iter().filter(overlaps).collect(),
+        Ok(all) => {
+            let ex = &ev.exceptions;
+            let changed = |w: &When| {
+                occurrence_key(w, &ev.when).is_some_and(|k| {
+                    ex.removed.contains(&k) || ex.moved.iter().any(|m| m.original == k)
+                })
+            };
+            let mut out: Vec<When> = all
+                .into_iter()
+                .filter(|w| !changed(w))
+                .chain(ex.moved.iter().map(|m| m.when.clone()))
+                .filter(overlaps)
+                .collect();
+            out.sort_by_key(sort_key);
+            out
+        }
         Err(e) => {
             log::warn!("cannot expand {:?} ({rule}): {e:#}", ev.title);
             Some(ev.when.clone()).filter(overlaps).into_iter().collect()
         }
+    }
+}
+
+/// The changed occurrence of `ev` that `occ` is, if it is one: it has its own title, place and notes.
+pub fn moved_at<'a>(ev: &'a Event, occ: &When) -> Option<&'a Moved> {
+    ev.exceptions.moved.iter().find(|m| &m.when == occ)
+}
+
+fn sort_key(w: &When) -> DateTime<Utc> {
+    match w {
+        When::Timed { start, .. } => *start,
+        When::AllDay { start, .. } => Utc.from_utc_datetime(&start.and_time(NaiveTime::MIN)),
     }
 }
 
@@ -226,6 +253,7 @@ mod tests {
             meet_url: None,
             attendees: vec![],
             reminder_minutes: None,
+            exceptions: Default::default(),
         }
     }
 
@@ -348,5 +376,56 @@ mod tests {
             "nothing left before the first"
         );
         assert_eq!(end_before(&timed(11, 2, 7, 45, None), d(12, 2)), None);
+    }
+
+    #[test]
+    fn deleted_and_changed_occurrences() {
+        use crate::model::{Exceptions, Moved};
+        let mut ev = timed(12, 14, 10, 60, Some("FREQ=DAILY;COUNT=5"));
+        let at = |day: u32, h: u32| d(12, day).and_hms_opt(h, 0, 0).unwrap();
+        let moved = timed(12, 16, 16, 60, None).when;
+        ev.exceptions = Exceptions {
+            removed: vec![at(17, 10)],
+            moved: vec![Moved {
+                original: at(16, 10),
+                when: moved.clone(),
+                title: "moved".into(),
+                location: String::new(),
+                description: String::new(),
+            }],
+        };
+        let week = occurrences(&ev, d(12, 14), d(12, 21), &cph());
+        let hours: Vec<String> = week
+            .iter()
+            .map(|w| match w {
+                When::Timed { start, .. } => {
+                    start.with_timezone(&cph()).format("%d %H").to_string()
+                }
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(hours, ["14 10", "15 10", "16 16", "18 10"]);
+        assert_eq!(
+            moved_at(&ev, &week[2]).map(|m| m.title.as_str()),
+            Some("moved")
+        );
+        assert!(moved_at(&ev, &week[0]).is_none());
+        // a changed occurrence shows on its new day even when its old day is outside the window
+        let mut later = ev.clone();
+        later.exceptions.moved[0].when = timed(12, 22, 9, 60, None).when;
+        assert_eq!(occurrences(&later, d(12, 21), d(12, 28), &cph()).len(), 1);
+        assert_eq!(occurrences(&later, d(12, 14), d(12, 21), &cph()).len(), 3);
+    }
+
+    #[test]
+    fn deleted_occurrence_of_an_all_day_series() {
+        let mut ev = all_day(d(12, 14), 1, "FREQ=DAILY;COUNT=3");
+        ev.exceptions.removed = vec![d(12, 15).and_hms_opt(0, 0, 0).unwrap()];
+        let got: Vec<When> = occurrences(&ev, d(12, 14), d(12, 21), &cph());
+        assert_eq!(got.len(), 2);
+        assert!(!got.contains(&When::AllDay {
+            start: d(12, 15),
+            end: d(12, 16)
+        }));
     }
 }

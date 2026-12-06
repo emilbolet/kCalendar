@@ -52,15 +52,22 @@ pub fn layout(
             .get(&ev.calendar_id)
             .copied()
             .unwrap_or(FALLBACK_COLOR);
-        let mut title = if ev.title.trim().is_empty() {
-            "(no title)".to_string()
-        } else {
-            ev.title.clone()
+        let title_of = |text: &str| {
+            let title = if text.trim().is_empty() {
+                "(no title)".to_string()
+            } else {
+                text.to_string()
+            };
+            if ev.meet_url.is_some() {
+                format!("🎥\u{a0}{title}")
+            } else {
+                title
+            }
         };
-        if ev.meet_url.is_some() {
-            title = format!("🎥\u{a0}{title}");
-        }
         for when in recur::occurrences(ev, first, last, &Local) {
+            // an occurrence changed elsewhere has its own title; a drag would move the whole series
+            let moved = recur::moved_at(ev, &when);
+            let title = title_of(moved.map_or(&ev.title, |m| &m.title));
             let (s, e, long) = match &when {
                 When::Timed { start, end, .. } => {
                     let s = start.with_timezone(&Local).naive_local();
@@ -99,7 +106,7 @@ pub fn layout(
                         color,
                         dirty: row.dirty,
                         error: row.error.is_some(),
-                        editable: writable.contains(&ev.calendar_id),
+                        editable: writable.contains(&ev.calendar_id) && moved.is_none(),
                         occurrence: when.clone(),
                     },
                 ));
@@ -144,6 +151,7 @@ mod tests {
                 meet_url: None,
                 attendees: vec![],
                 reminder_minutes: None,
+                exceptions: Default::default(),
             },
             server_raw: None,
             dirty: false,

@@ -141,6 +141,7 @@ mod tests {
             meet_url: None,
             attendees: vec![],
             reminder_minutes: None,
+            exceptions: Default::default(),
         };
         // the occurrence of 3 December, dragged half an hour later
         let occ = timed(12, 3, 9, 10);

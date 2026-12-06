@@ -33,7 +33,8 @@ core/               kcalendar-core: no UI, testable headless
   src/settings.rs   preferences as settings.json in the config folder (default reminder, sync minutes, keep
                     running, hidden calendars); missing fields take defaults
   src/probe.rs      `--probe`: the API's answers anonymised (redact()), written to ~/kcalendar-probe.json
-  src/recur.rs      occurrences() of a series in a date window (rrule crate), end_before() for "this and later"
+  src/recur.rs      occurrences() of a series in a date window (rrule crate, minus deleted / plus changed
+                    occurrences), moved_at(), end_before() for "this and later"
   src/store.rs      SQLite (rusqlite, bundled): events as JSON + server_raw + dirty/deleted/error flags, revision;
                     `fired` (reminders shown); a save that changes only local-only fields is not marked dirty;
                     `contacts`; `push_request` (send invitations / make a kMeet room) until the push;
@@ -91,7 +92,9 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 - **Preserve unknown server data:** PUT bodies start from the fresh server copy (`to_api(Some(fresh))`),
   so alarms, attachments, colour, bookable_resource_id survive.
 - **Recurring events:** one row per series; `recur::occurrences` expands them locally, timed ones in the
-  event's own zone (wall clock survives DST). Exceptions (EXDATE / edited occurrences) are not handled yet.
+  event's own zone (wall clock survives DST). Occurrences deleted or changed on the web are read into
+  `Event::exceptions` (server-only: deleted from the series' GET, changed from the list's `specific_oc`
+  items) and applied there; `recur::moved_at` gives a changed one's own texts. Writing them is unknown.
 - **Read-only calendars** (`permission` not owner/write): never push to them.
 - Slint: keep pixel maths in `.slint`, logic and layout decisions in Rust (`week.rs`), tested.
 - Drags (timegrid.slint, month.slint): a press becomes a drag after 5 px; the box stays put and a
@@ -130,7 +133,8 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 
 ## Not done yet (roadmap, roughly in order)
 
-1. Recurrence: single-occurrence exceptions (find out the API format first), and the UI for "this and later"
+1. Recurrence: writing single-occurrence changes (find the web app's request first; reading them is
+   done), and the UI for "this and later"
    (`recur::end_before` exists) once there is a popover.
 2. Remember the last view, scroll the grid to now; auto-scroll while dragging near the grid's edge.
 3. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in

@@ -94,8 +94,20 @@ all-day event and dragging it, a meeting with a kMeet room, deleting each one (t
     `specific_oc: true`: **moved the whole series**.
   - **DANGER: `DELETE /1/calendar/pim/event/{id}` with `recurrence_id` (query and body) deleted the
     whole series**, not the one occurrence. Never send it hoping to remove one occurrence.
-- Still unknown: how the web app does it. Next step: make an exception there on a test series and
-  read the result (list + GET), and if possible the request the web app sends.
+- **How the web app stores them** (an occurrence moved and one deleted there, "only this event"):
+  - **Deleted**: the series gets `"recurrence_exceptions": [{"date": "2026-12-17 10:00:00.000000",
+    "timezone": "Europe/Copenhagen", "timezone_type": 3}]` (a PHP DateTime: the start the rule gives
+    it, wall clock in that zone). The list leaves that occurrence out.
+  - **Changed** (moved, possibly retitled): no event of its own. Only the list shows it: an item with
+    the series' `id`, `"specific_oc": true`, `recurrence_id` = the start the rule gives it, and its own
+    `start`/`end`/`title`/... . GET of the series does not show it, but
+    `GET /1/calendar/pim/event/{id}?recurrence_id=2026-12-16 10:00:00` (wall clock; ISO gives 422)
+    returns that occurrence alone.
+  - **A PUT of the whole series keeps both** (tried: renamed the series as kCalendar does; the deleted
+    one stayed deleted, the changed one stayed changed and kept its own old title). Both bump the
+    series' `updated_at`.
+- kCalendar reads both (`Event::exceptions`, applied in `recur::occurrences`). **Writing them is
+  still unknown**: next step is the request the web app sends (browser dev tools, Network tab).
 
 ## Seen in a real probe (2026-12-03)
 
@@ -138,9 +150,7 @@ all-day event and dragging it, a meeting with a kMeet room, deleting each one (t
 
 - The exact largest `from`–`to` range (between 31 and 92 days).
 - Whether the calendar list is `data.calendars[]` or `data[]` (`api.calendars` accepts both).
-- How single-occurrence exceptions / EXDATE are represented. Likely `recurrence_exceptions[]`,
-  `recurrence_id` / `parent_id` / `specific_oc` (fields exist, all empty in the probe). Not handled yet:
-  every occurrence the rule yields is shown.
+- How to write a single-occurrence change or deletion (reading them is known, see above).
 - UNTIL: written as `UNTIL=YYYYMMDDT235959Z` (the day before the cut), as the Python app did against
   the real API. Read leniently: a bare date or a wall clock without `Z` is normalised to UTC.
 - `alarms` format (`[]` in the probe; preserved as-is, not interpreted).

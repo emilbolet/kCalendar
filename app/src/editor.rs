@@ -362,6 +362,7 @@ impl Form {
             meet_url: None,
             attendees: vec![],
             reminder_minutes: None,
+            exceptions: Default::default(),
         });
         ev.when = match (orig, occurrence) {
             (Some(o), Some(occ)) if o.is_recurring() => shift_series(&o.when, occ, &when),
@@ -610,6 +611,7 @@ mod tests {
             meet_url: Some("https://kmeet.infomaniak.com/x".into()),
             attendees: vec![],
             reminder_minutes: Some(5),
+            exceptions: Default::default(),
         }
     }
 

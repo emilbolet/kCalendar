@@ -174,6 +174,7 @@ mod tests {
                 meet_url: None,
                 attendees: vec![],
                 reminder_minutes: reminder,
+                exceptions: Default::default(),
             },
             server_raw: None,
             dirty: false,

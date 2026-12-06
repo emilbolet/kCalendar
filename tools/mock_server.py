@@ -77,6 +77,7 @@ class FakeInfomaniak:
         self.events = {}
         self.deleted = {}
         self.next_id = 5000
+        self.clock = 0
         self.contacts = [{"id": 7, "name": "Anna Jensen", "emails": ["anna@example.com"]},
                          {"id": 8, "name": "Bo Larsen", "emails": ["bo@example.com"]}]
         self.profile = {"id": 1, "email": "me@example.com", "display_name": "Me Myself",
@@ -94,8 +95,27 @@ class FakeInfomaniak:
             ev.setdefault("attendees", [])
             ev.setdefault("alarms", [{"trigger": "-PT15M"}])
             ev["id"] = self.next_id
+            self.touch(ev)
             self.events[self.next_id] = ev
             return self.next_id
+
+    def touch(self, ev):
+        """A new `updated_at`, as the real API gives one on every change (also of one occurrence)."""
+        self.clock += 1
+        ev["updated_at"] = (datetime(2026, 1, 1, tzinfo=ZoneInfo("UTC")) + timedelta(seconds=self.clock)).isoformat()
+
+    def change_occurrence(self, eid, body):
+        """What the web app does to one occurrence of a series (seen 2026-12-06): deleting it adds
+        its start to the series' `recurrence_exceptions`; changing it keeps a copy that only the
+        list shows (`specific_oc`, `recurrence_id` = its start from the rule)."""
+        ev = self.events[eid]
+        orig = body.get("remove") or body["change"]
+        if "remove" in body:
+            ev.setdefault("recurrence_exceptions", []).append(
+                {"date": orig + ".000000", "timezone": ev["timezone_start"], "timezone_type": 3})
+        else:
+            ev.setdefault("_changed", {})[orig] = {k: body[k] for k in ("start", "end", "title") if k in body}
+        self.touch(ev)
 
     def _iso(self, wall, tzname):
         dt = datetime.strptime(wall, "%Y-%m-%d %H:%M:%S").replace(tzinfo=ZoneInfo(tzname))
@@ -103,6 +123,9 @@ class FakeInfomaniak:
 
     def out(self, ev, start=None, end=None):
         o = dict(ev)
+        o.pop("_changed", None)
+        o.setdefault("recurrence_exceptions", [])
+        o.setdefault("specific_oc", False)
         for k in NULL_FIELDS:
             o.setdefault(k, None)
         if not o.get("location"):
@@ -129,10 +152,21 @@ class FakeInfomaniak:
             s = datetime.strptime(ev["start"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=etz)
             e = datetime.strptime(ev["end"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=etz)
             if ev.get("rrule"):
-                # like a real calendar server: expand occurrences, same id
+                # like the real API: one item per occurrence, same id, recurrence_id = its start
+                removed = {x["date"][:19] for x in ev.get("recurrence_exceptions", [])}
+                changed = ev.get("_changed", {})
                 for occ in du_rrule.rrulestr("RRULE:" + ev["rrule"], dtstart=s).between(a - (e - s), b, inc=True):
-                    res.append(self.out(ev, occ.strftime("%Y-%m-%d %H:%M:%S"),
-                                        (occ + (e - s)).strftime("%Y-%m-%d %H:%M:%S")))
+                    orig = occ.strftime("%Y-%m-%d %H:%M:%S")
+                    if orig in removed:
+                        continue
+                    if orig in changed:
+                        c = changed[orig]
+                        o = self.out(dict(ev, title=c.get("title", ev["title"])), c["start"], c["end"])
+                        o["specific_oc"] = True
+                    else:
+                        o = self.out(ev, orig, (occ + (e - s)).strftime("%Y-%m-%d %H:%M:%S"))
+                    o["recurrence_id"] = self._iso(orig, ev["timezone_start"])
+                    res.append(o)
             elif s < b and e > a:
                 res.append(self.out(ev))
         for o in res:   # like the real API: the list has no attendees, only GET /event/{id} has them
@@ -195,8 +229,13 @@ def make_handler(fake):
                     fake.next_id += 1
                     ev = dict(body, id=fake.next_id)
                     ev.setdefault("timezone_end", ev.get("timezone_start"))
+                    fake.touch(ev)
                     fake.events[fake.next_id] = ev
                     return ok({"id": fake.next_id})
+                m = re.fullmatch(r"/_mock/occurrence/(\d+)", p)
+                if m and method == "POST":   # for tests: what the web app does to one occurrence
+                    fake.change_occurrence(int(m.group(1)), body)
+                    return ok(True)
                 m = re.fullmatch(r"/_mock/deleted/(\d+)", p)
                 if m:
                     return ok(fake.deleted.get(int(m.group(1))))
@@ -211,8 +250,11 @@ def make_handler(fake):
                         err = body_errors(body)
                         if err:
                             return self._send(422, err)
-                        # the body replaces the event: a field left out is gone
+                        # the body replaces the event: a field left out is gone; changed occurrences stay
                         ev = dict(body)
+                        if "_changed" in fake.events[eid]:
+                            ev["_changed"] = fake.events[eid]["_changed"]
+                        fake.touch(ev)
                         ev["id"] = eid
                         fake.events[eid] = ev
                         return ok({"id": eid})

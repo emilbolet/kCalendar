@@ -90,6 +90,106 @@ pub struct Event {
     pub attendees: Vec<Attendee>,
     /// Local only: never sent to the server.
     pub reminder_minutes: Option<i32>,
+    /// Single occurrences of a series deleted or changed elsewhere (the web app). Read from the
+    /// server only: kCalendar cannot write them yet (see docs/infomaniak-api.md).
+    #[serde(default, skip_serializing_if = "Exceptions::is_empty")]
+    pub exceptions: Exceptions,
+}
+
+/// A series' occurrences that differ from its rule. Each is named by the start the rule gives it:
+/// wall clock in the series' zone (midnight for an all-day series).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Exceptions {
+    /// Deleted occurrences (`recurrence_exceptions` of the series).
+    #[serde(default)]
+    pub removed: Vec<NaiveDateTime>,
+    /// Changed occurrences (`specific_oc` items of the list), with their own times and texts.
+    #[serde(default)]
+    pub moved: Vec<Moved>,
+}
+
+impl Exceptions {
+    pub fn is_empty(&self) -> bool {
+        self.removed.is_empty() && self.moved.is_empty()
+    }
+}
+
+/// One occurrence of a series changed elsewhere: a copy with its own times, title, place and notes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Moved {
+    /// The start the rule gives it (see [`Exceptions`]).
+    pub original: NaiveDateTime,
+    pub when: When,
+    pub title: String,
+    pub location: String,
+    pub description: String,
+}
+
+/// How an occurrence of `series` is named in [`Exceptions`]: its start as wall clock in the
+/// series' zone, midnight for all-day. `None` for a zone that cannot be read.
+pub fn occurrence_key(occ: &When, series: &When) -> Option<NaiveDateTime> {
+    match (occ, series) {
+        (When::Timed { start, .. }, When::Timed { tz, .. }) => {
+            Some(start.with_timezone(&parse_tz(tz).ok()?).naive_local())
+        }
+        (When::AllDay { start, .. }, _) => Some(start.and_time(NaiveTime::MIN)),
+        (When::Timed { start, tz, .. }, When::AllDay { .. }) => Some(
+            start
+                .with_timezone(&parse_tz(tz).ok()?)
+                .date_naive()
+                .and_time(NaiveTime::MIN),
+        ),
+    }
+}
+
+/// A deleted occurrence as `recurrence_exceptions` gives it (seen 2026-12-06):
+/// `{"date": "2026-12-17 10:00:00.000000", "timezone": "Europe/Copenhagen", "timezone_type": 3}`.
+/// A plain string is read as the date too.
+fn removed_occurrence(x: &Value, series: &When) -> Option<NaiveDateTime> {
+    let text = x["date"].as_str().or_else(|| x.as_str())?;
+    let text = text.get(..19).unwrap_or(text);
+    let wall = NaiveDateTime::parse_from_str(text, WALL_CLOCK)
+        .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S"))
+        .or_else(|_| {
+            NaiveDate::parse_from_str(text, "%Y-%m-%d").map(|d| d.and_time(NaiveTime::MIN))
+        })
+        .ok()?;
+    match series {
+        When::AllDay { .. } => Some(wall.date().and_time(NaiveTime::MIN)),
+        When::Timed { tz, .. } => {
+            let zone = x["timezone"].as_str().unwrap_or(tz);
+            if zone == tz {
+                return Some(wall);
+            }
+            let at = parse_tz(zone).ok()?.from_local_datetime(&wall).earliest()?;
+            Some(at.with_timezone(&parse_tz(tz).ok()?).naive_local())
+        }
+    }
+}
+
+/// An item of the event list that is a changed occurrence of `series` (`specific_oc: true`, its
+/// `recurrence_id` the start the rule gives it), as a [`Moved`].
+pub fn moved_occurrence(item: &Value, series: &When) -> Option<Moved> {
+    if item["specific_oc"].as_bool() != Some(true) {
+        return None;
+    }
+    let tz = match series {
+        When::Timed { tz, .. } => tz.as_str(),
+        When::AllDay { .. } => "UTC",
+    };
+    let (at, wall) = parse_api_datetime(item["recurrence_id"].as_str()?, tz).ok()?;
+    let original = match series {
+        When::Timed { .. } => at.with_timezone(&parse_tz(tz).ok()?).naive_local(),
+        When::AllDay { .. } => wall.date().and_time(NaiveTime::MIN),
+    };
+    let ev = Event::from_api(item).ok()?;
+    Some(Moved {
+        original,
+        when: ev.when,
+        title: ev.title,
+        location: ev.location,
+        description: ev.description,
+    })
 }
 
 /// The zone this computer is in, as an IANA name (`Europe/Copenhagen`), `UTC` if unknown.
@@ -185,6 +285,14 @@ impl Event {
                     .collect()
             })
             .unwrap_or_default();
+        let removed = v["recurrence_exceptions"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| removed_occurrence(x, &when))
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(Self {
             server_id: v["id"].as_i64(),
             calendar_id,
@@ -196,6 +304,10 @@ impl Event {
             meet_url: opt_str(v, "meet_room_url"),
             attendees,
             reminder_minutes: None,
+            exceptions: Exceptions {
+                removed,
+                moved: Vec::new(),
+            },
         })
     }
 
@@ -465,6 +577,43 @@ mod tests {
             }
             _ => panic!("expected timed"),
         }
+    }
+
+    /// The series and the changed occurrence as the real API gave them (2026-12-06, trimmed).
+    #[test]
+    fn reads_occurrences_changed_in_the_web_app() {
+        let series = json!({
+            "id": 9, "calendar_id": 101, "title": "Daily", "rrule": "FREQ=DAILY;COUNT=5", "fullday": false,
+            "start": "2026-12-14T10:00:00+01:00", "end": "2026-12-14T11:00:00+01:00",
+            "timezone_start": "Europe/Copenhagen", "timezone_end": "Europe/Copenhagen",
+            "recurrence_exceptions": [{"date": "2026-12-17 10:00:00.000000",
+                                       "timezone": "Europe/Copenhagen", "timezone_type": 3}]
+        });
+        let ev = Event::from_api(&series).unwrap();
+        let wall = |s: &str| NaiveDateTime::parse_from_str(s, WALL_CLOCK).unwrap();
+        assert_eq!(ev.exceptions.removed, vec![wall("2026-12-17 10:00:00")]);
+
+        let mut item = series.clone();
+        item["start"] = json!("2026-12-16T16:00:00+01:00");
+        item["end"] = json!("2026-12-16T17:00:00+01:00");
+        item["recurrence_id"] = json!("2026-12-16T10:00:00+01:00");
+        item["title"] = json!("Daily (moved)");
+        assert!(
+            moved_occurrence(&item, &ev.when).is_none(),
+            "only specific_oc items"
+        );
+        item["specific_oc"] = json!(true);
+        let m = moved_occurrence(&item, &ev.when).unwrap();
+        assert_eq!(m.original, wall("2026-12-16 10:00:00"));
+        assert_eq!(m.title, "Daily (moved)");
+        assert_eq!(
+            m.when,
+            When::Timed {
+                start: Utc.with_ymd_and_hms(2026, 12, 16, 15, 0, 0).unwrap(),
+                end: Utc.with_ymd_and_hms(2026, 12, 16, 16, 0, 0).unwrap(),
+                tz: "Europe/Copenhagen".into(),
+            }
+        );
     }
 
     #[test]
