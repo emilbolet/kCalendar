@@ -4,11 +4,14 @@
 #   Windows  zip with kcalendar.exe (x64)
 #   macOS    dmg with a universal kCalendar.app, signed ad hoc only
 #   SHA256SUMS
+# Run by hand (Actions → Release → Run workflow) it builds everything but publishes nothing: the
+# packages are the run's artifacts, to try before tagging.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -24,11 +27,14 @@ jobs:
         name: Tag, Cargo.toml and CHANGELOG.md agree
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" != push ]; then
+            echo "::notice::build only, nothing is published (version $version)"; exit 0
+          fi
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::tag $GITHUB_REF_NAME but Cargo.toml says $version"; exit 1
           fi
           tools/release-notes.sh "$version" > /dev/null
-          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   ci:
     needs: check
@@ -113,6 +119,7 @@ jobs:
           if-no-files-found: error
 
   release:
+    if: github.event_name == 'push'
     needs: [check, linux, windows, macos]
     runs-on: ubuntu-24.04
     permissions:

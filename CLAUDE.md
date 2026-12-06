@@ -140,7 +140,8 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 
 ## Releasing
 
-Bump `[workspace.package] version` in Cargo.toml and rename the CHANGELOG's "## Unreleased (X.Y.Z)"
+Before the first tag of a version, try the packages: Actions → Release → Run workflow builds them
+all as the run's artifacts and publishes nothing. Then bump `[workspace.package] version` in Cargo.toml and rename the CHANGELOG's "## Unreleased (X.Y.Z)"
 heading to "## X.Y.Z (date)" in one "Release X.Y.Z" commit; then `git tag -a vX.Y.Z`, push main and
 the tag. release.yml refuses a tag that doesn't match Cargo.toml or has no CHANGELOG section. Linux
 packages are built on Ubuntu 22.04 (glibc 2.35): don't move them to a newer runner without reason.
