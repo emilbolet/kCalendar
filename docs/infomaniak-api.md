@@ -85,7 +85,8 @@ all-day event and dragging it, a meeting with a kMeet room, deleting each one (t
   Each has `recurrence_id` = that occurrence's start (ISO with offset) and
   `recurrence_original_start_date` = the series' first start. A GET of the id gives the series
   (first start, `recurrence_id` null). `recurrence_exceptions` was `[]` and `specific_oc` `false`.
-- **What did not make an exception** (each accepted with 200, none changed a single occurrence):
+- **What did not make an exception** (each accepted with 200, none changed a single occurrence;
+  the missing piece was `scope`, see below):
   - `recurrence_exceptions: ["…"]` on a PUT of the series, as wall clock, ISO or a date: ignored,
     still `[]` afterwards.
   - A POST with `parent_id` + `recurrence_id`: made a separate, unrelated event; both fields came
@@ -106,8 +107,39 @@ all-day event and dragging it, a meeting with a kMeet room, deleting each one (t
   - **A PUT of the whole series keeps both** (tried: renamed the series as kCalendar does; the deleted
     one stayed deleted, the changed one stayed changed and kept its own old title). Both bump the
     series' `updated_at`.
-- kCalendar reads both (`Event::exceptions`, applied in `recur::occurrences`). **Writing them is
-  still unknown**: next step is the request the web app sends (browser dev tools, Network tab).
+- kCalendar reads both (`Event::exceptions`, applied in `recur::occurrences`).
+- **What the web app sends** (read from its JavaScript, calendar.infomaniak.com bundle of 2026-12,
+  `CalendarApiService`; its base is `…/pim`, ours `/1/calendar/pim`). Every change to a repeating
+  event carries a **`scope`**: `"one"` (only this occurrence), `"next"` (this and later), `"all"`.
+  Without `scope` the server acts on the whole series (which is what the DELETE above did).
+  - Delete: `DELETE /pim/event/{id}`, JSON body `{"recurrence_id": "<start>", "scope": "one",
+    "notifyAttendees": bool}`.
+  - Edit in the form: `PUT /pim/event/{id}`, the whole event body plus `"scope"`,
+    `"recurrence_id": "Y-m-d H:i:s"` (the occurrence's start) and `notifyAttendees`.
+  - Drag: `PUT /pim/event/{id}/move`, body `{"day_delta": n, "minute_delta": n, "date": "Y-m-d H:i:s"
+    (the occurrence's old start), "scope": "one", "notifyAttendees": bool}`; resize: `PUT
+    /pim/event/{id}/resize`, the same with the END's deltas and `date` = the occurrence's start.
+    Without `scope`/`date` (an event that does not repeat) they move or resize the event.
+  - `date` / `recurrence_id` are formatted from the browser's local wall clock (Luxon `fromJSDate`).
+- **Tried against the real API (2026-12-06, throw-away daily series of 5, Europe/Copenhagen; wall
+  clock in the event's zone for `date` / `recurrence_id`)**, all with `notifyAttendees: false`:
+  - `PUT …/event/{id}/move` `{"day_delta":0,"minute_delta":60,"date":"2027-01-12 10:00:00",
+    "scope":"one"}` → `{"data": true}`; the list then has that occurrence at 11:00 with
+    `specific_oc: true`, `recurrence_id` still 10:00 (the start the rule gives).
+  - `DELETE …/event/{id}` body `{"recurrence_id":"2027-01-13 10:00:00","scope":"one"}` → `data: null`;
+    the occurrence is gone, the series' `recurrence_exceptions` has `{"date":"2027-01-13 10:00:00.000000",
+    "timezone":"Europe/Copenhagen","timezone_type":3}`, the rest stays.
+  - `PUT …/event/{id}` with the series' GET body (nulls dropped), new `title`/`start`/`end`, `"scope":
+    "one"`, `"recurrence_id":"2027-01-14 10:00:00"` → answers the SERIES (unchanged first start); the
+    list shows that occurrence alone retitled and at 11:00, `specific_oc: true`.
+  - `PUT …/event/{id}/resize` `{"day_delta":0,"minute_delta":30,"date":"2027-01-15 10:00:00",
+    "scope":"one"}` → that occurrence ends 30 min later, `specific_oc: true`.
+  - `PUT …/event/{id}/move` with `"scope":"next"` on the 3rd of 5 (+120 min) → **splits the series**:
+    the old one gets `rrule` `FREQ=DAILY;COUNT=2`, a NEW event (new id) holds occurrences 3-5 at
+    12:00 with its own `recurrence_id`s. A sync sees a new event appear and the old one shortened.
+  - A plain `DELETE` of the series afterwards deletes it with its changed occurrences (GET → 404).
+  - Other endpoints seen there: `POST /pim/event/{id}/restore` (`recurrence_id`), `POST
+    /pim/event/{id}/reply` (`reply`, `message`, `recurrence_id`), `GET /pim/calendar/meet-room`.
 
 ## Seen in a real probe (2026-12-03)
 
