@@ -4,6 +4,7 @@
 mod account;
 mod autostart;
 mod details;
+mod drag;
 mod edit_window;
 mod editor;
 mod instance;
@@ -54,6 +55,8 @@ struct State {
     shown: Vec<(i64, When)>,
     /// The occurrence whose details card is open.
     selected: Option<(i64, When)>,
+    /// A dragged event waiting for the answer to "move all?" / "tell the participants?".
+    pending_move: Option<(i64, kcalendar_core::model::Event)>,
 }
 
 fn color_of((r, g, b): (u8, u8, u8)) -> Color {
@@ -415,6 +418,7 @@ fn main() -> Result<()> {
         mini_month: Local::now().date_naive(),
         shown: Vec::new(),
         selected: None,
+        pending_move: None,
     }));
     refresh(&ui, &mut state.borrow_mut());
 
@@ -736,6 +740,95 @@ fn main() -> Result<()> {
             let (first, _) = state.borrow().nav.range();
             create(editor::slot_start(first, cell as i64, 9.0), None, false);
         }
+    });
+
+    ui.on_create_range({
+        let (state, create) = (state.clone(), create.clone());
+        move |day, a, b| {
+            let (first, _) = state.borrow().nav.range();
+            let at = |h: f32| {
+                (first + Duration::days(day as i64)).and_time(chrono::NaiveTime::MIN)
+                    + Duration::minutes((h * 60.0).round() as i64)
+            };
+            create(at(a), Some(at(b)), false);
+        }
+    });
+
+    // a drag in a view: move or resize at once, or ask first (a series, participants)
+    ui.on_move_event({
+        let (weak, state, changed) = (ui.as_weak(), state.clone(), changed.clone());
+        move |occ, days, start_min, end_min| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut s = state.borrow_mut();
+            let Some((id, when)) = s.shown.get(occ as usize).cloned() else {
+                return;
+            };
+            let row = match s.store.event(id) {
+                Ok(Some(row)) => row,
+                Ok(None) => return,
+                Err(e) => {
+                    log::error!("cannot read event {id}: {e:#}");
+                    return;
+                }
+            };
+            let Some(new) =
+                drag::moved(&when, days as i64, start_min as i64, end_min as i64, &Local)
+            else {
+                return;
+            };
+            let ev = drag::apply(&row.event, &when, &new);
+            let notify_label = details::notify_label(&ev.attendees);
+            if ev.is_recurring() || !notify_label.is_empty() {
+                let title = if ev.title.trim().is_empty() {
+                    "(no title)"
+                } else {
+                    ev.title.trim()
+                };
+                ui.set_move_question(MoveQuestion {
+                    text: if ev.is_recurring() {
+                        format!("Move “{title}” and all its occurrences?")
+                    } else {
+                        format!("Move “{title}”?")
+                    }
+                    .into(),
+                    notify_label: notify_label.into(),
+                    action: if ev.is_recurring() {
+                        "Move all"
+                    } else {
+                        "Move"
+                    }
+                    .into(),
+                });
+                s.pending_move = Some((id, ev));
+                ui.set_move_asking(true);
+                return;
+            }
+            if let Err(e) = s.store.save_local(Some(id), &ev) {
+                log::error!("cannot move event {id}: {e:#}");
+            }
+            drop(s);
+            changed();
+        }
+    });
+    ui.on_move_confirmed({
+        let (state, changed) = (state.clone(), changed.clone());
+        move |notify| {
+            let Some((id, ev)) = state.borrow_mut().pending_move.take() else {
+                return;
+            };
+            let req = PushRequest {
+                notify,
+                kmeet: None,
+            };
+            if let Err(e) = state.borrow().store.save_local_with(Some(id), &ev, &req) {
+                log::error!("cannot move event {id}: {e:#}");
+            }
+            changed();
+        }
+    });
+    ui.on_move_cancelled({
+        let state = state.clone();
+        move || state.borrow_mut().pending_move = None
     });
 
     ui.on_edit_selected({

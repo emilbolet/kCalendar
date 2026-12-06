@@ -515,7 +515,7 @@ pub fn guest_line(
 }
 
 /// Local wall clock to an instant; in a gap (spring forward) the next valid time.
-fn instant<Z: TimeZone>(t: NaiveDateTime, zone: &Z) -> DateTime<Utc> {
+pub fn instant<Z: TimeZone>(t: NaiveDateTime, zone: &Z) -> DateTime<Utc> {
     zone.from_local_datetime(&t)
         .earliest()
         .or_else(|| {
@@ -528,7 +528,7 @@ fn instant<Z: TimeZone>(t: NaiveDateTime, zone: &Z) -> DateTime<Utc> {
 
 /// A series edited through one occurrence: it moves by as much as that occurrence moved, and takes
 /// the new length. Switching between timed and all-day starts the series at the new time.
-fn shift_series(series: &When, occ: &When, new: &When) -> When {
+pub fn shift_series(series: &When, occ: &When, new: &When) -> When {
     match (series, occ, new) {
         (
             When::Timed { start: s0, .. },

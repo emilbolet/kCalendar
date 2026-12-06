@@ -46,6 +46,10 @@
   all-day bars and timed events as dot, time and title, "+n more" when a day is full; a day number
   opens that day. Mini calendar sidebar with week numbers (hidden in narrow windows); the editor's
   date fields use the same calendar, with weeks from Monday.
+- Drag and drop: drag an event to move it (to another day too), its bottom edge to change the end,
+  across empty time to make a new event for that range; in the month view drag it to another day;
+  all-day events move along the all-day row. A ghost shows where it lands and the new times. A
+  repeating event asks "Move all?", one with participants asks whether to tell them.
 - Preferences (link in the status line, Ctrl+,): the default reminder, how often to sync, keep
   running when closed, start at login. Saved at once in `settings.json` in the config folder.
 - Show or hide calendars with the tick boxes under the mini calendar (they keep syncing).

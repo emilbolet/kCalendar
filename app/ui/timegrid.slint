@@ -57,15 +57,56 @@ export component TimeGrid {
     callback open(int, length, length, length);
     // double-click on an empty slot: day index and hour (a fraction)
     callback create-at(int, float);
+    // dragged across empty time: day index, from and to (hours, fractions)
+    callback create-range(int, float, float);
+    // a box was dragged: occurrence, whole days, minutes for the start and for the end
+    // (a move: both the same; a resize: 0 and the end's change)
+    callback move-event(int, int, int, int);
 
     property <length> hour-height: 46px;
     property <length> gutter: 56px;
     property <length> col-w: (grid.visible-width - root.gutter) / max(1, root.days.length);
 
+    // -- dragging -------------------------------------------------------------------------
+    // what is dragged: 0 nothing, 1 a box moved, 2 a box resized, 3 a new range, 4 an all-day box
+    property <int> drag-mode: 0;
+    // the box (index into events, or all-day for mode 4), and how far: days and minutes
+    property <int> drag-index: -1;
+    property <int> drag-days: 0;
+    property <int> drag-min: 0;
+    // mode 3: the day and the two ends (hours)
+    property <int> sel-day: 0;
+    property <float> sel-a: 0;
+    property <float> sel-b: 0;
+    // a press moves this far before it is a drag rather than a click
+    property <length> threshold: 5px;
+
+    // a vertical distance in 15-minute steps
+    function snap-min(dy: length) -> int {
+        return Math.round(dy / root.hour-height * 4) * 15;
+    }
+    // a horizontal distance in whole days, so that day `day` stays within the shown days
+    function snap-days(dx: length, day: int) -> int {
+        return Math.clamp(Math.round(dx / root.col-w), -day, root.days.length - 1 - day);
+    }
+    // "09:05" for a number of minutes after midnight
+    function hhmm(minutes: int) -> string {
+        return (minutes < 600 ? "0" : "") + Math.floor(minutes / 60) + ":"
+            + (Math.mod(minutes, 60) < 10 ? "0" : "") + Math.mod(minutes, 60);
+    }
+    function end-drag() {
+        root.drag-mode = 0;
+        root.drag-index = -1;
+        root.drag-days = 0;
+        root.drag-min = 0;
+    }
+
     VerticalLayout {
         // -- day names and all-day events ---------------------------------------------------
         header := Rectangle {
             height: 42px + max(1, root.all-day-rows) * 22px;
+            // a dragged all-day box does not draw past the last day
+            clip: true;
             for d[i] in root.days: Rectangle {
                 x: root.gutter + i * root.col-w;
                 width: root.col-w;
@@ -88,14 +129,14 @@ export component TimeGrid {
                 color: Palette.foreground;
                 opacity: 0.6;
             }
-            for a in root.all-day: Rectangle {
+            for a[i] in root.all-day: Rectangle {
                 x: root.gutter + a.first-day * root.col-w + 2px;
                 y: 40px + a.row * 22px;
                 width: a.span * root.col-w - 4px;
                 height: 20px;
                 border-radius: 4px;
                 background: a.color;
-                opacity: a.dirty ? 0.7 : 1.0;
+                opacity: root.drag-mode == 4 && root.drag-index == i ? 0.35 : (a.dirty ? 0.7 : 1.0);
                 border-width: a.error ? 2px : 0px;
                 border-color: #e01b24;
                 Text {
@@ -108,7 +149,57 @@ export component TimeGrid {
                     overflow: elide;
                     vertical-alignment: center;
                 }
-                TouchArea { clicked => { root.open(a.occ, self.absolute-position.x, self.absolute-position.y, self.width); } }
+                TouchArea {
+                    mouse-cursor: root.drag-mode == 4 && root.drag-index == i ? MouseCursor.grabbing : MouseCursor.default;
+                    moved => {
+                        if (a.editable && self.pressed) {
+                            if (root.drag-mode == 0 && Math.abs(self.mouse-x - self.pressed-x) > root.threshold) {
+                                root.drag-mode = 4;
+                                root.drag-index = i;
+                            }
+                            if (root.drag-mode == 4 && root.drag-index == i) {
+                                root.drag-days = Math.clamp(Math.round((self.mouse-x - self.pressed-x) / root.col-w),
+                                    -root.days.length + 1, root.days.length - 1);
+                            }
+                        }
+                    }
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.cancel) {
+                            root.end-drag();
+                        } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up) {
+                            if (root.drag-mode == 4 && root.drag-index == i) {
+                                if (root.drag-days != 0) {
+                                    root.move-event(a.occ, root.drag-days, 0, 0);
+                                }
+                                root.end-drag();
+                            } else if (root.drag-mode == 0) {
+                                root.open(a.occ, self.absolute-position.x, self.absolute-position.y, self.width);
+                            }
+                        }
+                    }
+                }
+            }
+            // where a dragged all-day box lands
+            if root.drag-mode == 4 && root.drag-index >= 0 && root.drag-index < root.all-day.length: ghost-a := Rectangle {
+                property <AllDayBox> a: root.all-day[root.drag-index];
+                x: root.gutter + (a.first-day + root.drag-days) * root.col-w + 2px;
+                y: 40px + a.row * 22px;
+                width: a.span * root.col-w - 4px;
+                height: 20px;
+                border-radius: 4px;
+                background: a.color;
+                border-width: 2px;
+                border-color: Palette.foreground.transparentize(0.4);
+                Text {
+                    x: 6px;
+                    width: parent.width - 10px;
+                    text: ghost-a.a.title;
+                    color: ghost-a.a.text-color;
+                    font-size: 12px;
+                    font-weight: 700;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
             }
             Rectangle { y: parent.height - 1px; height: 1px; background: root.strong-line; }
         }
@@ -143,7 +234,7 @@ export component TimeGrid {
                     opacity: 0.6;
                 }
             }
-            // double-click on an empty slot: a new event at that half hour
+            // double-click on an empty slot: a new event at that half hour; drag: one for that range
             TouchArea {
                 x: 0;
                 y: 0;
@@ -156,17 +247,61 @@ export component TimeGrid {
                             self.mouse-y / root.hour-height);
                     }
                 }
+                moved => {
+                    if (self.pressed && self.pressed-x > root.gutter) {
+                        if (root.drag-mode == 0 && Math.abs(self.mouse-y - self.pressed-y) > root.threshold) {
+                            root.drag-mode = 3;
+                            root.sel-day = Math.clamp(floor((self.pressed-x - root.gutter) / root.col-w), 0, root.days.length - 1);
+                            root.sel-a = floor(self.pressed-y / root.hour-height * 4) / 4;
+                        }
+                        if (root.drag-mode == 3) {
+                            root.sel-b = Math.clamp(Math.round(self.mouse-y / root.hour-height * 4) / 4, 0, 24);
+                        }
+                    }
+                }
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.cancel) {
+                        root.end-drag();
+                    } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up && root.drag-mode == 3) {
+                        root.end-drag();
+                        root.create-range(root.sel-day,
+                            Math.min(root.sel-a, root.sel-b),
+                            Math.max(Math.max(root.sel-a, root.sel-b), Math.min(root.sel-a, root.sel-b) + 0.25));
+                    }
+                }
             }
-            for e in root.events: box := Rectangle {
+            // the range being dragged for a new event
+            if root.drag-mode == 3: Rectangle {
+                property <float> a: Math.min(root.sel-a, root.sel-b);
+                property <float> b: Math.max(Math.max(root.sel-a, root.sel-b), self.a + 0.25);
+                x: root.gutter + root.sel-day * root.col-w + 2px;
+                y: self.a * root.hour-height + 1px;
+                width: root.col-w - 6px;
+                height: (self.b - self.a) * root.hour-height - 2px;
+                border-radius: 5px;
+                background: Palette.accent-background.transparentize(0.6);
+                border-width: 1px;
+                border-color: Palette.accent-background;
+                Text {
+                    x: 5px;
+                    y: 3px;
+                    text: root.hhmm(Math.round(parent.a * 60)) + " – " + root.hhmm(Math.round(parent.b * 60));
+                    color: Palette.foreground;
+                    font-size: 11px;
+                    font-weight: 700;
+                }
+            }
+            for e[i] in root.events: box := Rectangle {
                 property <length> lane-w: (root.col-w - 6px) / e.lanes;
                 property <bool> show-sub: self.height >= 38px;
+                property <bool> dragged: (root.drag-mode == 1 || root.drag-mode == 2) && root.drag-index == i;
                 x: root.gutter + e.day * root.col-w + 2px + e.lane * self.lane-w;
                 y: e.start-h * root.hour-height + 1px;
                 width: self.lane-w - 2px;
                 height: max(20px, (e.end-h - e.start-h) * root.hour-height - 2px);
                 border-radius: 5px;
                 background: e.color;
-                opacity: e.dirty ? 0.7 : 1.0;
+                opacity: self.dragged ? 0.35 : (e.dirty ? 0.7 : 1.0);
                 border-width: e.error ? 2px : 0px;
                 border-color: #e01b24;
                 clip: true;
@@ -198,7 +333,91 @@ export component TimeGrid {
                     opacity: 0.9;
                     overflow: elide;
                 }
-                TouchArea { clicked => { root.open(e.occ, self.absolute-position.x, self.absolute-position.y, self.width); } }
+                // press and release: the card; press and drag: move it (to another day too)
+                TouchArea {
+                    mouse-cursor: box.dragged ? MouseCursor.grabbing : MouseCursor.default;
+                    moved => {
+                        if (e.editable && self.pressed) {
+                            if (root.drag-mode == 0 && (Math.abs(self.mouse-x - self.pressed-x) > root.threshold
+                                    || Math.abs(self.mouse-y - self.pressed-y) > root.threshold)) {
+                                root.drag-mode = 1;
+                                root.drag-index = i;
+                            }
+                            if (box.dragged) {
+                                root.drag-days = root.snap-days(self.mouse-x - self.pressed-x, e.day);
+                                root.drag-min = root.snap-min(self.mouse-y - self.pressed-y);
+                            }
+                        }
+                    }
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.cancel) {
+                            root.end-drag();
+                        } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up) {
+                            if (box.dragged) {
+                                if (root.drag-days != 0 || root.drag-min != 0) {
+                                    root.move-event(e.occ, root.drag-days, root.drag-min, root.drag-min);
+                                }
+                                root.end-drag();
+                            } else if (root.drag-mode == 0) {
+                                root.open(e.occ, self.absolute-position.x, self.absolute-position.y, self.width);
+                            }
+                        }
+                    }
+                }
+                // the bottom edge: drag to change the end
+                if e.editable: TouchArea {
+                    y: parent.height - 6px;
+                    height: 6px;
+                    mouse-cursor: MouseCursor.ns-resize;
+                    moved => {
+                        if (self.pressed) {
+                            if (root.drag-mode == 0 && Math.abs(self.mouse-y - self.pressed-y) > 2px) {
+                                root.drag-mode = 2;
+                                root.drag-index = i;
+                            }
+                            if (box.dragged) {
+                                root.drag-min = root.snap-min(self.mouse-y - self.pressed-y);
+                            }
+                        }
+                    }
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.cancel) {
+                            root.end-drag();
+                        } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up && box.dragged) {
+                            if (root.drag-min != 0) {
+                                root.move-event(e.occ, 0, 0, root.drag-min);
+                            }
+                            root.end-drag();
+                        }
+                    }
+                }
+            }
+            // where a dragged box lands, with its new times
+            if (root.drag-mode == 1 || root.drag-mode == 2) && root.drag-index >= 0 && root.drag-index < root.events.length: Rectangle {
+                property <EventBox> e: root.events[root.drag-index];
+                property <float> s: self.e.start-h + (root.drag-mode == 1 ? root.drag-min / 60 : 0);
+                property <float> t: Math.max(self.s + 0.25, self.e.end-h + root.drag-min / 60);
+                x: root.gutter + (self.e.day + root.drag-days) * root.col-w + 2px;
+                y: self.s * root.hour-height + 1px;
+                width: root.col-w - 6px;
+                height: Math.max(20px, (self.t - self.s) * root.hour-height - 2px);
+                border-radius: 5px;
+                background: self.e.color;
+                border-width: 2px;
+                border-color: Palette.foreground.transparentize(0.4);
+                drop-shadow-blur: 8px;
+                drop-shadow-color: #00000040;
+                clip: true;
+                Text {
+                    x: 5px;
+                    y: 3px;
+                    width: parent.width - 9px;
+                    text: parent.e.title + "\n" + root.hhmm(Math.round(parent.s * 60)) + " – " + root.hhmm(Math.round(parent.t * 60));
+                    color: parent.e.text-color;
+                    font-size: 12px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
             }
             if root.now-day >= 0: Rectangle {
                 x: root.gutter + root.now-day * root.col-w;

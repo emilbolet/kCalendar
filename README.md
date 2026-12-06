@@ -47,6 +47,22 @@ If something looks wrong with your account, `kcalendar --probe` writes `~/kcalen
 with the API's answers, titles, names, places and e-mail addresses removed, for diagnosis.
 `kcalendar --forget-token` removes the saved token.
 
+## Using it
+
+| Action | How |
+|---|---|
+| New event | **New event**, Ctrl+N or N, double-click an empty slot, or drag across empty time |
+| New video meeting | **Meeting** or Ctrl+M (a kMeet room with the options you pick) |
+| Move / resize | Drag an event; drag its bottom edge to change the end; in the month view, drag it to another day |
+| Event details | Click an event: join kMeet, copy the link, see who accepted, edit or delete |
+| Views | Day / Work week / Week / Month (D, X, W, M), ← → to page, T for today |
+| Show or hide calendars | Tick boxes under the mini calendar |
+| Sync now | **Sync now** or Ctrl+R (it also syncs every few minutes, and soon after the network returns) |
+| Preferences | **Preferences…** in the status line or Ctrl+, |
+| Quit | Ctrl+Q or the tray icon's Quit (closing the window keeps it running for reminders) |
+
+A change Infomaniak refuses is outlined in red; its details say why and offer **Discard my change**.
+
 ## License
 
 MIT

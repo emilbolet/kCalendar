@@ -57,7 +57,11 @@ app/                kcalendar: the Slint UI
   src/minical.rs    mini calendar month grid with ISO week numbers, unit-tested
   src/editor.rs     editor Form: from/to Event, validation, repeat presets, series shift, participants
                     (suggestions, typed addresses), finish() = attendees + kMeet + PushRequest; unit-tested
-  src/edit_window.rs  opens EditorWindow and moves values between it and Form
+  src/edit_window.rs  opens EditorWindow and moves values between it and Form (Hooks: save, delete, default
+                    reminder)
+  src/drag.rs       what a drag does: moved() (days + minutes on the local wall clock), apply() (a series
+                    moves as a whole), unit-tested; the views report the deltas, main.rs asks first when
+                    the event repeats or has participants
   src/account.rs    the account window: checks a token off the UI thread, saves or forgets it
   src/preferences.rs  the Preferences window: every change saved at once, then applied (engine, tray)
   src/tray.rs       tray icon (Linux: ksni StatusNotifierItem): Open, New event, Sync now, Start at login, Quit
@@ -90,6 +94,8 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
   event's own zone (wall clock survives DST). Exceptions (EXDATE / edited occurrences) are not handled yet.
 - **Read-only calendars** (`permission` not owner/write): never push to them.
 - Slint: keep pixel maths in `.slint`, logic and layout decisions in Rust (`week.rs`), tested.
+- Drags (timegrid.slint, month.slint): a press becomes a drag after 5 px; the box stays put and a
+  ghost shows where it lands; on release the view reports days/minutes (`move-event`), never times.
 - Colours come from Slint's `Palette`, so light and dark both work. Check both.
 
 ## Testing rules
@@ -99,7 +105,9 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 - When real API behaviour is learned: `docs/infomaniak-api.md` → `tools/mock_server.py` (make the fake
   behave like the real thing) → a test that fails → the fix.
 - `make test` and `make lint` must pass before committing.
-- UI changes: run `make run-mock` and look at the result (light and dark).
+- UI changes: run `make run-mock` and look at the result (light and dark). For clicks and drags
+  without touching the real desktop: Xvfb on its own display, `dbus-run-session`, a scratch
+  `XDG_CONFIG_HOME` and `KCALENDAR_DATA_DIR` (no tray icon, notification or autostart file escapes).
 
 ## Gotchas
 
@@ -124,10 +132,8 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 
 1. Recurrence: single-occurrence exceptions (find out the API format first), and the UI for "this and later"
    (`recur::end_before` exists) once there is a popover.
-2. Drag to move/resize, "discard my change" on a refused push, Delete in the editor.
-3. Calendar visibility toggles (sidebar), remember the last view, scroll the grid to now.
-4. Preferences.
-5. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
+2. Remember the last view, scroll the grid to now; auto-scroll while dragging near the grid's edge.
+3. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
    the details card; Windows/macOS notifications have no buttons yet.
-6. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
-7. Packaging: Windows installer, macOS .app (signing/notarisation). The .deb is done (`make deb`).
+4. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
+5. Packaging: Windows installer, macOS .app (signing/notarisation). The .deb is done (`make deb`).

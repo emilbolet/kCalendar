@@ -19,6 +19,16 @@ export struct CalendarRow {
     shown: bool,
 }
 
+// After a drag: the question to ask before the event is moved.
+export struct MoveQuestion {
+    // "Move “Stand-up” and all its occurrences?"
+    text: string,
+    // "Tell the 2 participants by e-mail", empty when nobody is to be told
+    notify-label: string,
+    // the button: "Move" / "Move all"
+    action: string,
+}
+
 // A toolbar button that shows whether it is the active choice.
 component ViewButton inherits Button {
     in property <bool> active;
@@ -89,6 +99,16 @@ export component AppWindow inherits Window {
     callback new-meeting();
     callback create-at(int, float);
     callback create-on-cell(int);
+    // dragged across empty time on day `day`: from and to (hours, fractions)
+    callback create-range(int, float, float);
+    // a dragged event: occurrence, days, minutes for the start and for the end
+    callback move-event(int, int, int, int);
+    // asked after a drag when the event repeats or has participants (Rust fills it, then shows it)
+    in property <MoveQuestion> move-question;
+    in-out property <bool> move-asking;
+    // the answer: move it (and tell the participants), or leave it
+    callback move-confirmed(bool);
+    callback move-cancelled();
     // from the tray or a second start: 0 open, 1 new event, 2 sync now, 3 quit (tray::Command)
     callback tray-command(int);
     // quit for real (Ctrl+Q, tray): closing the window only hides it
@@ -275,6 +295,8 @@ export component AppWindow inherits Window {
                     strong-line: root.strong-line;
                     open(occ, x, y, w) => { root.open-card(occ, x, y, w); }
                     create-at(day, hour) => { root.create-at(day, hour); }
+                    create-range(day, a, b) => { root.create-range(day, a, b); }
+                    move-event(occ, days, s, e) => { root.move-event(occ, days, s, e); }
                 }
                 if root.view == 3: MonthView {
                     horizontal-stretch: 1;
@@ -284,6 +306,7 @@ export component AppWindow inherits Window {
                     open(occ, x, y, w) => { root.open-card(occ, x, y, w); }
                     day-clicked(i) => { root.show-day(i); }
                     day-double-clicked(i) => { root.create-on-cell(i); }
+                    move-event(occ, days) => { root.move-event(occ, days, 0, 0); }
                 }
             }
 
@@ -321,6 +344,64 @@ export component AppWindow inherits Window {
                     TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.account(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // -- the question after a drag (a repeating event, or one with participants) ------------
+    property <bool> tell-moved: true;
+    changed move-asking => {
+        if (self.move-asking) {
+            root.tell-moved = true;
+        }
+    }
+    if root.move-asking: Rectangle {
+        background: #00000040;
+        // the window behind does not take clicks while asking
+        TouchArea { }
+        Rectangle {
+            width: 380px;
+            height: ask.preferred-height;
+            background: Palette.background;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: root.strong-line;
+            drop-shadow-blur: 14px;
+            drop-shadow-offset-y: 3px;
+            drop-shadow-color: #00000040;
+            ask := VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                Text {
+                    text: root.move-question.text;
+                    color: Palette.foreground;
+                    font-size: 14px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                if root.move-question.notify-label != "": CheckBox {
+                    text: root.move-question.notify-label;
+                    checked <=> root.tell-moved;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+                    Button {
+                        text: "Cancel";
+                        clicked => {
+                            root.move-asking = false;
+                            root.move-cancelled();
+                        }
+                    }
+                    Button {
+                        text: root.move-question.action;
+                        primary: true;
+                        clicked => {
+                            root.move-asking = false;
+                            root.move-confirmed(root.move-question.notify-label != "" && root.tell-moved);
+                        }
                     }
                 }
             }
