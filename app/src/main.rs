@@ -315,7 +315,8 @@ fn probe(base: &str, secrets: &Secrets) -> Result<()> {
         .map(|d| d.home_dir().to_path_buf())
         .ok_or_else(|| anyhow::anyhow!("no home folder"))?;
     let path = home.join("kcalendar-probe.json");
-    std::fs::write(&path, serde_json::to_string_pretty(&out)?)?;
+    std::fs::write(&path, serde_json::to_string_pretty(&out)?)
+        .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", path.display()))?;
     println!(
         "Wrote {} (titles, names, places and e-mail addresses are replaced by <redacted>).",
         path.display()
