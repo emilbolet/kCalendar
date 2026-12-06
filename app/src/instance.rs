@@ -48,6 +48,21 @@ pub fn claim(data_dir: &Path) -> Option<Option<First>> {
     }
 }
 
+/// After "Update now": the old kCalendar is quitting. Waits (at most `limit`) until it no longer
+/// answers, without asking it to show itself, so `claim` then takes over.
+pub fn wait_until_free(data_dir: &Path, limit: std::time::Duration) {
+    let Ok(name) = name(data_dir) else { return };
+    let until = std::time::Instant::now() + limit;
+    while std::time::Instant::now() < until {
+        match Stream::connect(name.clone()) {
+            // dropped without a word: the old one reads nothing and ignores it
+            Ok(_) => std::thread::sleep(std::time::Duration::from_millis(250)),
+            Err(_) => return,
+        }
+    }
+    log::warn!("the previous kCalendar is still running");
+}
+
 /// Serves later starts on a thread of its own: `on_activate` for each.
 pub fn listen(first: First, on_activate: impl Fn() + Send + 'static) {
     let spawned = std::thread::Builder::new()
@@ -82,5 +97,30 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(5)).expect("activated");
         // another data folder is another instance
         assert!(claim(&dir.join("other")).is_some());
+    }
+
+    #[test]
+    fn waiting_for_the_old_one_does_not_wake_it() {
+        let dir = std::env::temp_dir().join(format!("kcalendar-wait-test-{}", std::process::id()));
+        let free = std::time::Instant::now();
+        wait_until_free(&dir.join("nobody"), Duration::from_secs(5));
+        assert!(
+            free.elapsed() < Duration::from_secs(1),
+            "nothing runs: no wait"
+        );
+
+        let first = claim(&dir).expect("nothing runs yet").expect("socket");
+        let (tx, rx) = mpsc::channel();
+        listen(first, move || tx.send(()).unwrap());
+        let busy = std::time::Instant::now();
+        wait_until_free(&dir, Duration::from_millis(600));
+        assert!(
+            busy.elapsed() >= Duration::from_millis(500),
+            "waited for it"
+        );
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "not activated"
+        );
     }
 }

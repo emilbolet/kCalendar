@@ -69,6 +69,11 @@ export component AppWindow inherits Window {
     callback preferences();
     // a newer kCalendar (app/src/update.rs): its version, "" when there is none to show
     in property <string> update-version;
+    // this copy can replace itself ("Update now"), it is doing so, or that failed
+    in property <bool> update-can-install;
+    in property <bool> update-busy;
+    in property <string> update-error;
+    callback update-install();
     callback update-download();
     callback update-notes();
     callback update-dismiss();
@@ -455,12 +460,27 @@ export component AppWindow inherits Window {
                 if root.update-version != "": HorizontalLayout {
                     spacing: 6px;
                     Text {
-                        text: "kCalendar " + root.update-version + " is available:";
+                        text: root.update-busy ? "Updating kCalendar to " + root.update-version + "…"
+                            : root.update-error != "" ? root.update-error
+                            : "kCalendar " + root.update-version + " is available:";
                         font-size: 12px;
-                        color: Palette.foreground;
+                        color: root.update-error != "" ? #e01b24 : Palette.foreground;
+                        overflow: elide;
+                        max-width: 420px;
                         vertical-alignment: center;
                     }
-                    Text {
+                    if root.update-can-install && !root.update-busy && root.update-error == "": Text {
+                        text: "Update now";
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: Palette.accent-background;
+                        vertical-alignment: center;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.update-install(); }
+                        }
+                    }
+                    if !root.update-busy: Text {
                         text: "Download";
                         font-size: 12px;
                         color: Palette.accent-background;
@@ -480,7 +500,7 @@ export component AppWindow inherits Window {
                             clicked => { root.update-notes(); }
                         }
                     }
-                    Text {
+                    if !root.update-busy: Text {
                         text: "✕";
                         font-size: 11px;
                         color: Palette.foreground;

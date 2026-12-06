@@ -6,6 +6,9 @@
   "kCalendar X is available" in the status line (Download, What's new, ✕ to hide it for that
   version), plus one notification. The download fits how kCalendar was installed (.deb, AppImage,
   Windows zip, macOS dmg). Off in Preferences: "Tell me about new versions".
+- **Update now** (AppImage, Windows, macOS): downloads the new version, checks its signature
+  against the key built into kCalendar, puts it in place and restarts. A file that doesn't match
+  is refused. The .deb keeps the Download link. Releases come with minisign signatures (`.minisig`).
 
 ## 0.2.0 (2026-12-06)
 

@@ -38,6 +38,19 @@ pub struct Available {
     pub page: String,
     /// The file for this computer, or the release page when none fits.
     pub download: String,
+    /// All the release's files (name, URL), for "Update now" (`selfupdate::plan`).
+    #[serde(default)]
+    pub assets: Vec<(String, String)>,
+}
+
+impl Available {
+    pub fn release(&self) -> Release {
+        Release {
+            version: self.version.clone(),
+            page: self.page.clone(),
+            assets: self.assets.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -151,6 +164,7 @@ pub fn available(release: &Release, install: Install, arch: &str) -> Available {
         download: asset_for(release, install, arch)
             .unwrap_or(&release.page)
             .to_string(),
+        assets: release.assets.clone(),
     }
 }
 

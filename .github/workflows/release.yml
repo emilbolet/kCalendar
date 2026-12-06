@@ -3,7 +3,7 @@
 #   Linux    .deb + AppImage, x86_64 and arm64 (built on Ubuntu 22.04: runs on glibc 2.35 and newer)
 #   Windows  zip with kcalendar.exe (x64)
 #   macOS    dmg with a universal kCalendar.app, signed ad hoc only
-#   SHA256SUMS
+#   SHA256SUMS, and a minisign signature (<file>.minisig) for every file
 # Run by hand (Actions → Release → Run workflow) it builds everything but publishes nothing: the
 # packages are the run's artifacts, to try before tagging.
 name: Release
@@ -139,6 +139,25 @@ jobs:
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
           cd ..
+      - name: Sign
+        # Every file gets <file>.minisig; the app's "Update now" accepts only those, and only for the
+        # file named in the trusted comment. The key: secret MINISIGN_SECRET_KEY (made with -W, no
+        # password), its public half in packaging/minisign.pub (built into the app).
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "::error::secret MINISIGN_SECRET_KEY is missing (CLAUDE.md, Releasing)"; exit 1
+          fi
+          sudo apt-get install -y minisign
+          key="$RUNNER_TEMP/minisign.key"
+          (umask 077; printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key")
+          cd dist
+          for f in *; do minisign -S -s "$key" -m "$f" -t "kcalendar-release $f"; done
+          rm -f "$key"
+          # the key built into the app must be the one that signs
+          minisign -V -p ../packaging/minisign.pub -m SHA256SUMS
+          ls -la
           { tools/release-notes.sh "${{ needs.check.outputs.version }}"; cat packaging/release-notes-install.md; } > notes.md
       - name: Publish
         env:

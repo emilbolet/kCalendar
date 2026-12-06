@@ -447,6 +447,9 @@ fn start_sync(ui: &AppWindow, store: Arc<Store>, api: InfomaniakApi) -> SyncEngi
     })
 }
 
+/// Started by "Update now" in the version before (`update.rs`).
+pub const AFTER_UPDATE_ARG: &str = "--after-update";
+
 fn main() -> Result<()> {
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("info,zbus=warn,tracing=warn"),
@@ -477,6 +480,13 @@ fn main() -> Result<()> {
     let background = std::env::args().any(|a| a == autostart::BACKGROUND_ARG);
 
     let paths = config::Paths::new()?;
+    if let Ok(exe) = std::env::current_exe() {
+        kcalendar_core::selfupdate::clean_up(&exe);
+    }
+    if has(AFTER_UPDATE_ARG) {
+        // started by the version before, which is quitting: let it go first
+        instance::wait_until_free(&paths.data, std::time::Duration::from_secs(20));
+    }
     // one kCalendar per data folder: a second start shows the first one's window and ends
     let Some(first) = instance::claim(&paths.data) else {
         return Ok(());

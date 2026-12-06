@@ -35,6 +35,9 @@ core/               kcalendar-core: no UI, testable headless
                     running, hidden calendars, last view, check for updates); missing fields take defaults
   src/update.rs     newer release on GitHub (KCALENDAR_UPDATE_URL, the mock's /_github/releases/latest), the
                     download for this installation (AppImage / .deb / zip / dmg by release.yml's names), due()
+  src/selfupdate.rs "Update now": plan() (file + .minisig), verify() against packaging/minisign.pub (trusted
+                    comment `kcalendar-release <file>`), install: AppImage over $APPIMAGE, kcalendar.exe from the
+                    zip (running exe renamed .old, removed next start), .app from the dmg (hdiutil + ditto)
   src/probe.rs      `--probe`: the API's answers anonymised (redact()), written to ~/kcalendar-probe.json
   src/task.rs       Task (the calendar's to-dos: `type: "todo"`), from_api / to_api (a PUT needs start/end +
                     zones), set_done (progress follows), merge()
@@ -77,16 +80,19 @@ app/                kcalendar: the Slint UI
   src/account.rs    the account window: checks a token off the UI thread, saves or forgets it
   src/preferences.rs  the Preferences window: every change saved at once, then applied (engine, tray)
   src/tray.rs       tray icon (Linux: ksni StatusNotifierItem): Open, New event, Sync now, Start at login, Quit
-  src/instance.rs   one instance per data folder (interprocess local socket); a second start shows the first
+  src/instance.rs   one instance per data folder (interprocess local socket); a second start shows the first;
+                    wait_until_free() for --after-update (the old version is still quitting)
   src/autostart.rs  start at login with --background (.desktop / LaunchAgent / Run key via reg.exe)
   src/notify.rs     reminder notifications (notify-rust); Linux: Join kMeet / click opens the day; new version
   src/update.rs     the "new version" notice in the status line: hourly timer, asks GitHub once a day on a
-                    thread, answer kept in the store's meta (shown at once next start), dismiss per version
+                    thread, answer kept in the store's meta (shown at once next start), dismiss per version;
+                    Update now (selfupdate on a thread, then the new one with --after-update, then quit)
   src/main.rs       wiring: Store + SyncEngine (started / switched / stopped by the token) + AppWindow callbacks
 packaging/linux/  kcalendar.desktop (named like the window class, so docks match it), appimage.sh, kcalendar.png
 packaging/macos/  dmg.sh (universal .app via lipo, ad-hoc signed, in a dmg), Info.plist, kcalendar.icns
 packaging/windows/  kcalendar.ico (embedded in the exe by app/build.rs via winresource)
 packaging/release-notes-install.md  appended to every GitHub release's notes
+packaging/minisign.pub  the release signing key's public half, built into the app (a comment = no key yet)
 tools/make-icons.py  .ico / .icns / .png from app/ui/kcalendar.svg (inkscape + Pillow); rerun after changing it
 tools/release-notes.sh  a version's CHANGELOG section (the release notes); fails when there is none
 .github/workflows/  ci.yml (push / PR, 3 OSes), release.yml (tag vX.Y.Z: CI, then packages, then the release)
@@ -139,11 +145,21 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 - When real API behaviour is learned: `docs/infomaniak-api.md` → `tools/mock_server.py` (make the fake
   behave like the real thing) → a test that fails → the fix.
 - `make test` and `make lint` must pass before committing.
+- "Update now" end to end without the real key: a debug build takes `KCALENDAR_UPDATE_PUBKEY` (base64
+  minisign key; release builds ignore it), the mock serves `KCALENDAR_MOCK_RELEASE_DIR`'s files as the
+  latest release, `APPIMAGE=<a scratch file>` makes the running copy an "AppImage" to replace.
 - UI changes: run `make run-mock` and look at the result (light and dark). For clicks and drags
   without touching the real desktop: Xvfb on its own display, `dbus-run-session`, a scratch
   `XDG_CONFIG_HOME` and `KCALENDAR_DATA_DIR` (no tray icon, notification or autostart file escapes).
 
 ## Releasing
+
+Signing (once): releases are signed with minisign; the secret key is the GitHub secret
+`MINISIGN_SECRET_KEY` (release.yml refuses to publish without it), the public key is
+packaging/minisign.pub (built into the app: "Update now" only installs files it verifies). Make it with
+`minisign -G -W -f -p packaging/minisign.pub -s <somewhere outside the repo>`, then
+`gh secret set MINISIGN_SECRET_KEY < <that file>` and commit the .pub. Losing the key = a new one, and
+copies with the old key built in can't update themselves (they still show the download).
 
 Before the first tag of a version, try the packages: Actions → Release → Run workflow builds them
 all as the run's artifacts and publishes nothing. Then bump `[workspace.package] version` in Cargo.toml and rename the CHANGELOG's "## Unreleased (X.Y.Z)"
@@ -178,7 +194,7 @@ packages are built on Ubuntu 22.04 (glibc 2.35): don't move them to a newer runn
 2. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
    the details card; Windows/macOS notifications have no buttons yet.
 3. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
-4. Updates: the app replaces itself (AppImage, Windows, macOS) from a signed download (minisign key
-   in the app); an APT repository for the .deb. The check and notice are done (update.rs).
+4. Updates: an APT repository for the .deb. Done: the check and notice (update.rs), Update now for
+   AppImage / Windows / macOS (selfupdate.rs; Windows and macOS only tested by unit tests in CI).
 5. Packaging: Windows installer + code signing, macOS signing/notarisation, Flatpak. Done: GitHub
    releases (release.yml) with .deb + AppImage (x86_64, arm64), Windows zip, unsigned macOS dmg.

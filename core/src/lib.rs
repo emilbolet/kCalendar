@@ -9,6 +9,7 @@ pub mod probe;
 pub mod recur;
 pub mod reminders;
 pub mod secrets;
+pub mod selfupdate;
 pub mod settings;
 pub mod store;
 pub mod sync;

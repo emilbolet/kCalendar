@@ -21,4 +21,11 @@ The Linux packages need glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Mint 21 an
   Settings → Privacy & Security* and click *Open Anyway*. There is no menu bar icon on macOS yet,
   so closing the window quits kCalendar.
 
-`SHA256SUMS` lists the checksums of all files: `sha256sum -c SHA256SUMS --ignore-missing`.
+`SHA256SUMS` lists the checksums of all files: `sha256sum -c SHA256SUMS --ignore-missing`. Each file
+also has a minisign signature (`.minisig`); the key is
+[`packaging/minisign.pub`](https://github.com/emilbolet/kCalendar/blob/main/packaging/minisign.pub):
+`minisign -Vm <file> -p minisign.pub`.
+
+kCalendar 0.3.0 and later tell you about new versions. Installed from the AppImage, the Windows
+zip or the macOS dmg, **Update now** in the status line installs them (checked against that key);
+the .deb offers the download.

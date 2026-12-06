@@ -1,6 +1,7 @@
 """A small fake of the Infomaniak calendar/kMeet API for testing kCalendar."""
 
 import json
+import os
 import re
 import threading
 from datetime import datetime, timedelta
@@ -228,16 +229,37 @@ def make_handler(fake):
 
         def _handle(self, method):
             if self.path == "/_github/releases/latest":
-                # GitHub's latest release (KCALENDAR_UPDATE_URL), no token: always a newer one
+                # GitHub's latest release (KCALENDAR_UPDATE_URL), no token: always a newer one.
+                # With KCALENDAR_MOCK_RELEASE_DIR its files are that folder's, served from here
+                # (to try "Update now"); else names like release.yml's, linking to GitHub.
                 v = fake.latest_release
-                files = [f"kcalendar_{v}-1_amd64.deb", f"kcalendar_{v}-1_arm64.deb",
-                         f"kCalendar-{v}-x86_64.AppImage", f"kCalendar-{v}-aarch64.AppImage",
-                         f"kCalendar-{v}-windows-x64.zip", f"kCalendar-{v}-macos-universal.dmg", "SHA256SUMS"]
-                base = f"https://github.com/emilbolet/kCalendar/releases/download/v{v}"
+                rdir = os.environ.get("KCALENDAR_MOCK_RELEASE_DIR")
+                if rdir:
+                    files = sorted(os.listdir(rdir))
+                    base = f"http://{self.headers['Host']}/_github/download"
+                else:
+                    files = [f"kcalendar_{v}-1_amd64.deb", f"kcalendar_{v}-1_arm64.deb",
+                             f"kCalendar-{v}-x86_64.AppImage", f"kCalendar-{v}-aarch64.AppImage",
+                             f"kCalendar-{v}-windows-x64.zip", f"kCalendar-{v}-macos-universal.dmg",
+                             "SHA256SUMS"]
+                    base = f"https://github.com/emilbolet/kCalendar/releases/download/v{v}"
                 return self._send(200, {
                     "tag_name": f"v{v}", "html_url": f"https://github.com/emilbolet/kCalendar/releases/tag/v{v}",
                     "draft": False, "prerelease": False,
                     "assets": [{"name": f, "browser_download_url": f"{base}/{f}"} for f in files]})
+            if self.path.startswith("/_github/download/") and os.environ.get("KCALENDAR_MOCK_RELEASE_DIR"):
+                name = os.path.basename(self.path)
+                try:
+                    with open(os.path.join(os.environ["KCALENDAR_MOCK_RELEASE_DIR"], name), "rb") as f:
+                        raw = f.read()
+                except OSError:
+                    return self._send(404, {"message": "Not Found"})
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             auth = self.headers.get("Authorization")
             # NO_KMEET_TOKEN: a token without the kmeet scope (403 on /1/kmeet/rooms only)
             if auth not in (f"Bearer {TOKEN}", f"Bearer {NO_KMEET_TOKEN}"):
