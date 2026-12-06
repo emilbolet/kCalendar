@@ -67,6 +67,36 @@ falls back to a plain link. Not yet seen against the real API: the answer's exac
   `recurrence_id`, `recurrence_original_start_date`, `rrule`, `rrule_hr`, `scheduled_absence_uuid`,
   `status`). `to_api` leaves every null of the server copy out; a PUT without them is accepted.
 
+## All-day events (seen 2026-12-06)
+
+The list and GET give an all-day event as bare dates with the zone UTC:
+`"start": "2026-12-07", "end": "2026-12-08", "fullday": true, "timezone_start": "UTC"`. The end is
+exclusive. Sent as `"2026-12-08 00:00:00"` wall clock with `fullday: true`, they are accepted.
+
+## Checked end to end against the real API (2026-12-06)
+
+With the app itself (scratch data folder, test events deleted afterwards): a new event without a
+place, editing the title, adding and removing a place, dragging, a daily series ("Move all"), an
+all-day event and dragging it, a meeting with a kMeet room, deleting each one (the series as a whole).
+
+## Repeating events, tried against the real API (2026-12-06, on a throw-away daily series)
+
+- **The list expands a series**: one item per occurrence, all with the series' `id` and `rrule`.
+  Each has `recurrence_id` = that occurrence's start (ISO with offset) and
+  `recurrence_original_start_date` = the series' first start. A GET of the id gives the series
+  (first start, `recurrence_id` null). `recurrence_exceptions` was `[]` and `specific_oc` `false`.
+- **What did not make an exception** (each accepted with 200, none changed a single occurrence):
+  - `recurrence_exceptions: ["…"]` on a PUT of the series, as wall clock, ISO or a date: ignored,
+    still `[]` afterwards.
+  - A POST with `parent_id` + `recurrence_id`: made a separate, unrelated event; both fields came
+    back null and the series still had the occurrence.
+  - A PUT of the series with `recurrence_id` (wall clock) and new times, with or without
+    `specific_oc: true`: **moved the whole series**.
+  - **DANGER: `DELETE /1/calendar/pim/event/{id}` with `recurrence_id` (query and body) deleted the
+    whole series**, not the one occurrence. Never send it hoping to remove one occurrence.
+- Still unknown: how the web app does it. Next step: make an exception there on a test series and
+  read the result (list + GET), and if possible the request the web app sends.
+
 ## Seen in a real probe (2026-12-03)
 
 - `GET /2/profile`: has `email`, `display_name`, `first_name`, `last_name`, `id` and
@@ -108,8 +138,6 @@ falls back to a plain link. Not yet seen against the real API: the answer's exac
 
 - The exact largest `from`–`to` range (between 31 and 92 days).
 - Whether the calendar list is `data.calendars[]` or `data[]` (`api.calendars` accepts both).
-- Whether the list endpoint expands recurring events (same `id` repeated) or returns the master once.
-  Both are handled: recurring items are re-fetched with GET for the master.
 - How single-occurrence exceptions / EXDATE are represented. Likely `recurrence_exceptions[]`,
   `recurrence_id` / `parent_id` / `specific_oc` (fields exist, all empty in the probe). Not handled yet:
   every occurrence the rule yields is shown.

@@ -479,3 +479,60 @@ fn empty_location_and_null_fields_are_accepted() {
     edit(&|e| e.location = "  ".into());
     assert!(pushed(&store)["location"].is_null(), "the place is removed");
 }
+
+/// The real API gives all-day events as bare dates with the zone UTC (seen 2026-12-06): one made
+/// elsewhere is read, and one moved here is sent.
+#[test]
+fn all_day_events_are_read_and_moved() {
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let store = Store::open_in_memory().unwrap();
+    let day = (Utc::now() + Duration::days(3)).date_naive();
+    let ymd = |d: chrono::NaiveDate| format!("{} 00:00:00", d.format("%Y-%m-%d"));
+    let id = api
+        .create_event(&serde_json::json!({
+            "calendar_id": 101, "title": "Made on the web", "fullday": true,
+            "start": ymd(day), "end": ymd(day + Duration::days(1)),
+            "timezone_start": "Europe/Copenhagen", "timezone_end": "Europe/Copenhagen",
+        }))
+        .unwrap();
+    assert_eq!(
+        api.event(id).unwrap()["start"],
+        day.format("%Y-%m-%d").to_string()
+    );
+    run_once(&store, &api).unwrap();
+    let row = store
+        .by_server_id(id)
+        .unwrap()
+        .expect("the all-day event is read");
+    assert_eq!(
+        row.event.when,
+        When::AllDay {
+            start: day,
+            end: day + Duration::days(1)
+        }
+    );
+
+    let mut moved = row.event.clone();
+    moved.when = When::AllDay {
+        start: day + Duration::days(1),
+        end: day + Duration::days(2),
+    };
+    store.save_local(Some(row.local_id), &moved).unwrap();
+    run_once(&store, &api).unwrap();
+    let row = store.event(row.local_id).unwrap().unwrap();
+    assert!(
+        row.error.is_none() && !row.dirty,
+        "refused: {:?}",
+        row.error
+    );
+    let on_server = api.event(id).unwrap();
+    assert_eq!(
+        on_server["start"],
+        (day + Duration::days(1)).format("%Y-%m-%d").to_string()
+    );
+    assert_eq!(on_server["fullday"], true);
+}

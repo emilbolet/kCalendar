@@ -5,7 +5,7 @@
 //! `timezone_start`/`timezone_end` (not UTC, not ISO) and answers with ISO 8601 plus offset.
 
 use anyhow::{anyhow, bail, Context, Result};
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -110,6 +110,8 @@ pub fn parse_api_datetime(s: &str, tz: &str) -> Result<(DateTime<Utc>, NaiveDate
     }
     let wall = NaiveDateTime::parse_from_str(s, WALL_CLOCK)
         .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"))
+        // all-day events come as bare dates ("2026-12-07", zone UTC): midnight
+        .or_else(|_| NaiveDate::parse_from_str(s, "%Y-%m-%d").map(|d| d.and_time(NaiveTime::MIN)))
         .with_context(|| format!("bad date {s:?}"))?;
     let zone = parse_tz(tz)?;
     let local = zone
@@ -463,6 +465,23 @@ mod tests {
             }
             _ => panic!("expected timed"),
         }
+    }
+
+    #[test]
+    fn parses_all_day_event_with_bare_dates() {
+        // as the real API answers (2026-12-06)
+        let raw = json!({
+            "id": 7, "calendar_id": 101, "title": "Off", "fullday": true,
+            "start": "2026-12-07", "end": "2026-12-08", "timezone_start": "UTC", "timezone_end": "UTC"
+        });
+        let d = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        assert_eq!(
+            Event::from_api(&raw).unwrap().when,
+            When::AllDay {
+                start: d("2026-12-07"),
+                end: d("2026-12-08")
+            }
+        );
     }
 
     #[test]

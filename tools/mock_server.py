@@ -107,6 +107,12 @@ class FakeInfomaniak:
             o.setdefault(k, None)
         if not o.get("location"):
             o["location"] = None
+        if ev.get("fullday"):
+            # like the real API (seen 2026-12-06): all-day events have bare dates and the zone UTC
+            o["start"] = (start or ev["start"])[:10]
+            o["end"] = (end or ev["end"])[:10]
+            o["timezone_start"] = o["timezone_end"] = "UTC"
+            return o
         o["start"] = self._iso(start or ev["start"], ev["timezone_start"])
         o["end"] = self._iso(end or ev["end"], ev["timezone_end"])
         return o
