@@ -71,12 +71,13 @@ jobs:
         run: cargo deb -p kcalendar --no-build
       - name: AppImage
         run: packaging/linux/appimage.sh
+      - name: Collect
+        # One flat folder: the release job lists the downloaded files with dist/*.
+        run: mkdir -p target/dist && cp target/debian/*.deb target/appimage/*.AppImage target/dist/
       - uses: actions/upload-artifact@v4
         with:
           name: linux-${{ matrix.runner }}
-          path: |
-            target/debian/*.deb
-            target/appimage/*.AppImage
+          path: target/dist/*
           if-no-files-found: error
 
   windows:
@@ -133,6 +134,8 @@ jobs:
       - name: Checksums and notes
         run: |
           cd dist
+          ls -la
+          if find . -mindepth 1 -type d | grep -q .; then echo "::error::folders in dist"; exit 1; fi
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
           cd ..

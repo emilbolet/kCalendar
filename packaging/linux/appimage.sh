@@ -11,7 +11,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
 arch=$(uname -m)
 out=target/appimage
 appdir=$out/kCalendar.AppDir
-tool=${APPIMAGETOOL:-$out/appimagetool-$arch.AppImage}
+tool=${APPIMAGETOOL:-target/appimagetool-$arch.AppImage}  # not in $out: that holds only the product
 
 test -x target/release/kcalendar || { echo "target/release/kcalendar missing: make release" >&2; exit 1; }
 
