@@ -424,3 +424,58 @@ fn probe_is_anonymised() {
         assert!(!text.contains(personal), "{personal} in {text}");
     }
 }
+
+/// The real API refuses an empty location and the null fields of its own GET (seen 2026-12-06):
+/// a new event without a place, then edits of it (renamed, a place added, the place removed), all
+/// go through.
+#[test]
+fn empty_location_and_null_fields_are_accepted() {
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let store = Store::open_in_memory().unwrap();
+    run_once(&store, &api).unwrap();
+    let start = Utc::now() + Duration::days(2);
+    let ev = Event {
+        server_id: None,
+        calendar_id: 101,
+        title: "No place".into(),
+        description: "some notes".into(),
+        location: String::new(),
+        when: When::Timed {
+            start,
+            end: start + Duration::hours(1),
+            tz: "Europe/Copenhagen".into(),
+        },
+        rrule: None,
+        meet_url: None,
+        attendees: vec![],
+        reminder_minutes: None,
+    };
+    let id = store.save_local(None, &ev).unwrap();
+    let pushed = |store: &Store| {
+        run_once(store, &api).unwrap();
+        let row = store.event(id).unwrap().unwrap();
+        assert!(
+            row.error.is_none() && !row.dirty,
+            "refused: {:?}",
+            row.error
+        );
+        api.event(row.event.server_id.unwrap()).unwrap()
+    };
+    assert!(pushed(&store)["location"].is_null());
+
+    let edit = |f: &dyn Fn(&mut Event)| {
+        let mut e = store.event(id).unwrap().unwrap().event;
+        f(&mut e);
+        store.save_local(Some(id), &e).unwrap();
+    };
+    edit(&|e| e.title = "Renamed".into());
+    assert_eq!(pushed(&store)["title"], "Renamed");
+    edit(&|e| e.location = "Room 4".into());
+    assert_eq!(pushed(&store)["location"], "Room 4");
+    edit(&|e| e.location = "  ".into());
+    assert!(pushed(&store)["location"].is_null(), "the place is removed");
+}

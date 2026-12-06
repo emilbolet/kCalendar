@@ -37,6 +37,32 @@ def list_params_error(frm, to):
     return None
 
 
+# Like the real GET (seen 2026-12-06): fields without a value come as null ...
+NULL_FIELDS = ("bookable_resource_id", "color", "event_poll_id", "organizer", "origin_attendee_email",
+               "parent_id", "progress", "raw", "recurrence_id", "recurrence_original_start_date",
+               "rrule_hr", "scheduled_absence_uuid", "status")
+
+
+def body_errors(body):
+    """... and like the real POST/PUT validation (seen 2026-12-06): an empty or blank location is
+    refused (Laravel turns "" into null; leave the key out instead, which on PUT clears it), and so
+    are the null fields of a GET sent back as they came."""
+    errors = []
+    if "location" in body and not (isinstance(body["location"], str) and body["location"].strip()):
+        errors.append("The location field must be a string.")
+    if "progress" in body and not isinstance(body["progress"], int):
+        errors.append("The progress field must be an integer.")
+    if "recurrence_id" in body:
+        try:
+            datetime.strptime(str(body["recurrence_id"]), "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            errors.append("The recurrence id field must match the format Y-m-d H:i:s.")
+    if not errors:
+        return None
+    return {"result": "error", "error": {"code": "validation_failed", "description": "Validation failed",
+                                         "errors": [{"description": e} for e in errors]}}
+
+
 class FakeInfomaniak:
     def __init__(self):
         self.calendars = [
@@ -77,6 +103,10 @@ class FakeInfomaniak:
 
     def out(self, ev, start=None, end=None):
         o = dict(ev)
+        for k in NULL_FIELDS:
+            o.setdefault(k, None)
+        if not o.get("location"):
+            o["location"] = None
         o["start"] = self._iso(start or ev["start"], ev["timezone_start"])
         o["end"] = self._iso(end or ev["end"], ev["timezone_end"])
         return o
@@ -101,6 +131,7 @@ class FakeInfomaniak:
                 res.append(self.out(ev))
         for o in res:   # like the real API: the list has no attendees, only GET /event/{id} has them
             o.pop("attendees", None)
+            o["location"] = o["location"] or ""   # "" in the list, null from GET
         return res
 
 
@@ -149,6 +180,9 @@ def make_handler(fake):
                         return self._send(422, err)
                     return ok(fake.list(q["calendar_id"], q["from"], q["to"]))
                 if p == "/1/calendar/pim/event" and method == "POST":
+                    err = body_errors(body)
+                    if err:
+                        return self._send(422, err)
                     for k in ("title", "start", "end", "calendar_id"):
                         if k not in body:
                             return self._send(422, {"result": "error", "error": {"description": f"{k} missing"}})
@@ -168,6 +202,10 @@ def make_handler(fake):
                     if method == "GET":
                         return ok(fake.out(fake.events[eid]))
                     if method == "PUT":
+                        err = body_errors(body)
+                        if err:
+                            return self._send(422, err)
+                        # the body replaces the event: a field left out is gone
                         ev = dict(body)
                         ev["id"] = eid
                         fake.events[eid] = ev

@@ -56,6 +56,17 @@ then a `PUT` on that event (`event_id`) adds description, location, attendees, r
 falls back to a plain link. Not yet seen against the real API: the answer's exact shape, and whether
 `notifyAttendees: true` on that PUT sends the invitations.
 
+## Seen against the real API (2026-12-06): what POST/PUT refuse
+
+- **An empty location**: `""`, `" "` and `null` all give `422 Validation failed: The location field
+  must be a string.` (Laravel turns empty strings into null). Leave `location` out instead; on a PUT
+  that clears it (the body replaces the event). An empty `description` (`""`) is accepted.
+- **The null fields of a GET, sent back**: `progress` ("must be an integer") and `recurrence_id`
+  ("must match the format Y-m-d H:i:s"). GET has many nulls (`bookable_resource_id`, `color`,
+  `event_poll_id`, `location`, `organizer`, `origin_attendee_email`, `parent_id`, `progress`, `raw`,
+  `recurrence_id`, `recurrence_original_start_date`, `rrule`, `rrule_hr`, `scheduled_absence_uuid`,
+  `status`). `to_api` leaves every null of the server copy out; a PUT without them is accepted.
+
 ## Seen in a real probe (2026-12-03)
 
 - `GET /2/profile`: has `email`, `display_name`, `first_name`, `last_name`, `id` and

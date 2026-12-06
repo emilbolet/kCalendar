@@ -46,6 +46,9 @@
   all-day bars and timed events as dot, time and title, "+n more" when a day is full; a day number
   opens that day. Mini calendar sidebar with week numbers (hidden in narrow windows); the editor's
   date fields use the same calendar, with weeks from Monday.
+- Fixed: Infomaniak refused new events without a location ("The location field must be a string")
+  and every edit of an existing event (the empty fields of its own copy, sent back, were refused).
+  Checked against the real API.
 - Drag and drop: drag an event to move it (to another day too), its bottom edge to change the end,
   across empty time to make a new event for that range; in the month view drag it to another day;
   all-day events move along the all-day row. A ghost shows where it lands and the new times. A

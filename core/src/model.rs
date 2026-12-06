@@ -198,10 +198,13 @@ impl Event {
     }
 
     /// Body for POST/PUT. Starts from `base` (the fresh server copy) so fields we do not model
-    /// (alarms, attachments, colour, bookable_resource_id, ...) are kept.
+    /// (alarms, attachments, colour, bookable_resource_id, ...) are kept. Its null fields are left
+    /// out: the API refuses them sent back (`progress`, `recurrence_id`, ...; a PUT without them
+    /// keeps them empty).
     pub fn to_api(&self, base: Option<&Value>) -> Result<Value> {
         let mut o: Map<String, Value> =
             base.and_then(Value::as_object).cloned().unwrap_or_default();
+        o.retain(|_, v| !v.is_null());
         let (start, end, tz, fullday) = match &self.when {
             When::Timed { start, end, tz } => (
                 wall_clock(start, tz)?,
@@ -222,7 +225,11 @@ impl Event {
         o.insert("calendar_id".into(), json!(self.calendar_id));
         o.insert("title".into(), json!(self.title));
         o.insert("description".into(), json!(self.description));
-        o.insert("location".into(), json!(self.location));
+        // an empty location is refused ("must be a string"): left out, which also clears it
+        match self.location.trim() {
+            "" => o.remove("location"),
+            place => o.insert("location".into(), json!(place)),
+        };
         o.insert("start".into(), json!(start));
         o.insert("end".into(), json!(end));
         o.insert("timezone_start".into(), json!(tz));
@@ -456,6 +463,22 @@ mod tests {
             }
             _ => panic!("expected timed"),
         }
+    }
+
+    #[test]
+    fn to_api_leaves_out_nulls_and_an_empty_location() {
+        let mut raw = sample();
+        raw["progress"] = Value::Null;
+        raw["recurrence_id"] = Value::Null;
+        let mut ev = Event::from_api(&raw).unwrap();
+        let body = ev.to_api(Some(&raw)).unwrap();
+        assert!(body.get("progress").is_none() && body.get("recurrence_id").is_none());
+        assert_eq!(body["color"], "#ff0000", "values are kept");
+        assert_eq!(body["location"], "Nørrebrogade 12");
+        ev.location = " ".into();
+        let body = ev.to_api(Some(&raw)).unwrap();
+        assert!(body.get("location").is_none(), "left out, which clears it");
+        assert_eq!(body["description"], "", "an empty description is fine");
     }
 
     #[test]
