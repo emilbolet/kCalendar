@@ -4,7 +4,6 @@
 //! the notification itself opens the day too. Windows / macOS: a plain notification for now.
 //! Each notification waits for its answer on a thread of its own; "Open" hops to the UI thread.
 
-use chrono::Datelike;
 use kcalendar_core::reminders::Due;
 
 use crate::AppWindow;
@@ -33,6 +32,7 @@ fn base(due: &Due) -> notify_rust::Notification {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn show_blocking(due: &Due, ui: slint::Weak<AppWindow>) -> Result<(), notify_rust::error::Error> {
+    use chrono::Datelike;
     let mut n = base(due);
     // the body may be read as markup by the notification server
     n.body(

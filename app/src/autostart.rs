@@ -7,6 +7,9 @@
 //! The names differ from the Python app's (calendula.desktop, org.calendula.Calendula, "Calendula"),
 //! so the two never switch each other's autostart on or off.
 
+// Only the Linux tray menu switches it so far; the Windows / macOS code waits for their tray.
+#![cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -56,7 +59,6 @@ fn desktop_file(config_home: &Path) -> PathBuf {
     config_home.join("autostart").join("kcalendar.desktop")
 }
 
-#[allow(dead_code)] // used on Linux only
 fn config_home() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)

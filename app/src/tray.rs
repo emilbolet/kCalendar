@@ -4,6 +4,9 @@
 //! the AppIndicator extension. Windows / macOS: not yet (see CLAUDE.md roadmap).
 //! The menu runs on ksni's thread; everything that touches the UI hops to the UI thread.
 
+// Icon and send() are used by the Linux tray only until Windows / macOS get one.
+#![cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+
 use crate::AppWindow;
 
 /// What the tray asks the app to do.

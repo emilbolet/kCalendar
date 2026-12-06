@@ -681,6 +681,7 @@ fn main() -> Result<()> {
 
     // Tray, later starts and closing the window. kCalendar runs on with its window closed (for
     // reminders) where it can be found again: a tray icon, or on Linux by starting it again.
+    // `tray` lives until main returns: dropping it removes the icon.
     let tray = tray::start(ui.as_weak(), tray_icon());
     let keep_running = tray.is_some() || cfg!(all(unix, not(target_os = "macos")));
     ui.on_tray_command({
@@ -719,7 +720,6 @@ fn main() -> Result<()> {
         ui.show()?;
     }
     slint::run_event_loop_until_quit()?;
-    drop(tray);
     Ok(())
 }
 
