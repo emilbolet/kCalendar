@@ -21,6 +21,8 @@ pub struct Settings {
     pub hidden_calendars: Vec<i64>,
     /// The view shown last ("day", "work-week", "week", "month"), shown again at the next start.
     pub view: String,
+    /// Done tasks are listed (and shown on their due day) too.
+    pub show_done_tasks: bool,
 }
 
 impl Default for Settings {
@@ -31,6 +33,7 @@ impl Default for Settings {
             keep_running: true,
             hidden_calendars: Vec::new(),
             view: "week".into(),
+            show_done_tasks: false,
         }
     }
 }

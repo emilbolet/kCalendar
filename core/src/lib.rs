@@ -12,6 +12,7 @@ pub mod secrets;
 pub mod settings;
 pub mod store;
 pub mod sync;
+pub mod task;
 
 pub const APP_ID: &str = "org.kcalendar.KCalendar";
 pub const APP_NAME: &str = "kCalendar";

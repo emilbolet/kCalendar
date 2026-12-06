@@ -35,7 +35,7 @@ component Label inherits Text {
 
 // A button showing a date that opens the mini calendar under it. Rust fills the calendar for the field
 // that opened it (`which`): only one is open at a time.
-component DateField {
+export component DateField {
     in property <string> text;
     in property <int> which;
     in property <string> mini-title;

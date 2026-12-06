@@ -866,3 +866,101 @@ fn series_split_this_and_later() {
     });
     assert_eq!(starts, ["Mon 10:00", "Tue 10:00", "Wed 12:00", "Fri 12:00"]);
 }
+
+/// Tasks: all pulled from the task list (dated or not, not twice through the event list), and
+/// created, renamed, ticked off, given no due date and deleted here.
+#[test]
+fn tasks_both_ways() {
+    use kcalendar_core::task::Task;
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let store = Store::open_in_memory().unwrap();
+    run_once(&store, &api).unwrap();
+    let titles = |store: &Store| {
+        let mut t: Vec<String> = store
+            .tasks()
+            .unwrap()
+            .iter()
+            .map(|r| r.task.title.clone())
+            .collect();
+        t.sort();
+        t
+    };
+    assert_eq!(
+        titles(&store),
+        [
+            "Book train tickets",
+            "Pay the electricity bill",
+            "Read the quarterly report",
+            "Renew passport",
+            "Send the slides to Anna"
+        ]
+    );
+    assert!(
+        store
+            .events()
+            .unwrap()
+            .iter()
+            .all(|e| e.event.title != "Send the slides to Anna"),
+        "tasks are not read as events"
+    );
+    let undated = store
+        .tasks()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.task.title == "Read the quarterly report")
+        .unwrap();
+    assert_eq!(undated.task.due, None);
+
+    // new, then changed before and after the push
+    let mut t = Task::new(101);
+    t.title = "Water the plants".into();
+    t.due = Some(Utc::now().date_naive() + Duration::days(3));
+    let id = store.save_task_local(None, &t).unwrap();
+    run_once(&store, &api).unwrap();
+    let row = store.task(id).unwrap().unwrap();
+    assert!(!row.dirty && row.error.is_none(), "{:?}", row.error);
+    let sid = row.task.server_id.expect("created on the server");
+
+    let mut t = row.task.clone();
+    t.title = "Water all the plants".into();
+    t.set_done(true);
+    t.due = None;
+    store.save_task_local(Some(id), &t).unwrap();
+    run_once(&store, &api).unwrap();
+    let row = store.task(id).unwrap().unwrap();
+    assert!(row.error.is_none(), "refused: {:?}", row.error);
+    let on_server = Task::from_api(&api.event(sid).unwrap()).unwrap();
+    assert_eq!(
+        (
+            on_server.title.as_str(),
+            on_server.done,
+            on_server.progress,
+            on_server.due
+        ),
+        ("Water all the plants", true, 100, None)
+    );
+
+    // an undated task from the server, given a due date here
+    let mut r = undated.task.clone();
+    r.due = Some(Utc::now().date_naive());
+    store.save_task_local(Some(undated.local_id), &r).unwrap();
+    run_once(&store, &api).unwrap();
+    let on_server = Task::from_api(&api.event(undated.task.server_id.unwrap()).unwrap()).unwrap();
+    assert_eq!(on_server.due, r.due);
+
+    // deleted here: gone there; another computer reads the rest
+    store.delete_task_local(id).unwrap();
+    run_once(&store, &api).unwrap();
+    assert!(matches!(
+        api.event(sid),
+        Err(kcalendar_core::api::ApiError::NotFound)
+    ));
+    let fresh = Store::open_in_memory().unwrap();
+    run_once(&fresh, &api).unwrap();
+    assert_eq!(titles(&fresh), titles(&store));
+    assert_eq!(fresh.tasks().unwrap().len(), 5);
+}

@@ -12,6 +12,8 @@ mod minical;
 mod month;
 mod notify;
 mod preferences;
+mod task_window;
+mod tasks;
 mod tray;
 mod view;
 mod week;
@@ -110,6 +112,40 @@ fn refresh(ui: &AppWindow, state: &mut State) {
             (vec![], vec![])
         }
     };
+    let all_tasks = state.store.tasks().unwrap_or_else(|e| {
+        log::error!("cannot read the tasks: {e:#}");
+        vec![]
+    });
+    let shown_tasks = {
+        let settings = state.settings.borrow();
+        let shown = tasks::visible(
+            &all_tasks,
+            |c| settings.is_hidden(c),
+            settings.show_done_tasks,
+        );
+        let done = all_tasks
+            .iter()
+            .filter(|t| t.task.done && !settings.is_hidden(t.task.calendar_id))
+            .count();
+        ui.set_task_rows(model(
+            tasks::rows(&shown, &cals, today)
+                .into_iter()
+                .map(|r| TaskRow {
+                    id: r.local_id as i32,
+                    title: r.title.into(),
+                    due: r.due.into(),
+                    overdue: r.overdue,
+                    done: r.done,
+                    color: color_of(r.color),
+                    editable: r.editable,
+                    error: r.error,
+                })
+                .collect(),
+        ));
+        ui.set_show_done(settings.show_done_tasks);
+        ui.set_done_count(done as i32);
+        shown
+    };
     {
         let settings = state.settings.borrow();
         events.retain(|e| !settings.is_hidden(e.event.calendar_id));
@@ -132,7 +168,7 @@ fn refresh(ui: &AppWindow, state: &mut State) {
     };
 
     if state.nav.view == View::Month {
-        let chips = month::layout(&events, &cals, first, ndays);
+        let chips = month::layout(&events, &shown_tasks, &cals, first, ndays);
         let mut counts = vec![0; ndays];
         for c in &chips {
             counts[c.cell] = c.count;
@@ -152,7 +188,12 @@ fn refresh(ui: &AppWindow, state: &mut State) {
         let chips: Vec<MonthChip> = chips
             .into_iter()
             .map(|c| MonthChip {
-                occ: index(c.local_id, c.occurrence),
+                // a task: -1 - its id (the click opens the task window)
+                occ: if c.task {
+                    -1 - c.local_id as i32
+                } else {
+                    index(c.local_id, c.occurrence)
+                },
                 cell: c.cell as i32,
                 index: c.index as i32,
                 count: c.count as i32,
@@ -180,7 +221,7 @@ fn refresh(ui: &AppWindow, state: &mut State) {
                 }
             })
             .collect();
-        let (timed, allday) = week::layout(&events, &cals, first, ndays);
+        let (timed, allday) = week::layout(&events, &shown_tasks, &cals, first, ndays);
         let rows = allday.iter().map(|a| a.row + 1).max().unwrap_or(0);
         let timed: Vec<EventBox> = timed
             .into_iter()
@@ -203,7 +244,12 @@ fn refresh(ui: &AppWindow, state: &mut State) {
         let allday: Vec<AllDayBox> = allday
             .into_iter()
             .map(|b| AllDayBox {
-                occ: index(b.local_id, b.occurrence),
+                // a task: -1 - its id (the click opens the task window)
+                occ: if b.task {
+                    -1 - b.local_id as i32
+                } else {
+                    index(b.local_id, b.occurrence)
+                },
                 first_day: b.first_day as i32,
                 span: b.span as i32,
                 row: b.row as i32,
@@ -790,6 +836,111 @@ fn main() -> Result<()> {
     };
     ui.on_new_event(new_event(false));
     ui.on_new_meeting(new_event(true));
+
+    // -- tasks --------------------------------------------------------------------------------
+    let task_windows = task_window::TaskSlot::default();
+    let on_save_task: task_window::OnSaveTask = {
+        let (store, changed) = (store.clone(), changed.clone());
+        Rc::new(move |id, t| {
+            store.save_task_local(id, t)?;
+            changed();
+            Ok(())
+        })
+    };
+    let on_delete_task: task_window::OnDeleteTask = {
+        let (store, changed) = (store.clone(), changed.clone());
+        Rc::new(move |id| {
+            store.delete_task_local(id)?;
+            changed();
+            Ok(())
+        })
+    };
+    ui.on_new_task({
+        let (weak, task_windows, writable) = (ui.as_weak(), task_windows.clone(), writable.clone());
+        let (on_save, on_delete) = (on_save_task.clone(), on_delete_task.clone());
+        move || {
+            let cals = writable();
+            let Some(cal) = cals.iter().find(|c| c.is_default).or(cals.first()) else {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_status(
+                        "No calendar to add tasks to yet – it comes with the first sync.".into(),
+                    );
+                }
+                return;
+            };
+            let task = kcalendar_core::task::Task::new(cal.id);
+            let opened =
+                task_windows.open(None, task, cals, false, on_save.clone(), on_delete.clone());
+            if let Err(e) = opened {
+                log::error!("cannot open the task window: {e:#}");
+            }
+        }
+    });
+    ui.on_open_task({
+        let (store, task_windows, writable) =
+            (store.clone(), task_windows.clone(), writable.clone());
+        let (on_save, on_delete) = (on_save_task.clone(), on_delete_task.clone());
+        move |id| {
+            let row = match store.task(id as i64) {
+                Ok(Some(row)) => row,
+                Ok(None) => return,
+                Err(e) => {
+                    log::error!("cannot read task {id}: {e:#}");
+                    return;
+                }
+            };
+            let mut cals = writable();
+            let read_only = !cals.iter().any(|c| c.id == row.task.calendar_id);
+            if read_only {
+                // shown with its own calendar, not changed
+                cals = store
+                    .calendars()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|c| c.id == row.task.calendar_id)
+                    .collect();
+            }
+            let opened = task_windows.open(
+                Some(row.local_id),
+                row.task,
+                cals,
+                read_only,
+                on_save.clone(),
+                on_delete.clone(),
+            );
+            if let Err(e) = opened {
+                log::error!("cannot open the task window: {e:#}");
+            }
+        }
+    });
+    ui.on_task_toggled({
+        let (store, changed) = (store.clone(), changed.clone());
+        move |id, done| {
+            let Ok(Some(row)) = store.task(id as i64) else {
+                return;
+            };
+            let mut t = row.task;
+            t.set_done(done);
+            if let Err(e) = store.save_task_local(Some(row.local_id), &t) {
+                log::error!("cannot save task {id}: {e:#}");
+            }
+            changed();
+        }
+    });
+    ui.on_show_done_toggled({
+        let (state, changed) = (state.clone(), changed.clone());
+        move |show| {
+            {
+                let s = state.borrow();
+                let mut settings = s.settings.borrow_mut();
+                settings.show_done_tasks = show;
+                if let Err(e) = settings.save(&s.settings_file) {
+                    log::warn!("setting not saved: {e:#}");
+                }
+            }
+            changed();
+        }
+    });
     ui.on_create_at({
         let (state, create) = (state.clone(), create.clone());
         move |day, hour| {

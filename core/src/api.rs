@@ -161,6 +161,18 @@ impl InfomaniakApi {
         .map(|_| ())
     }
 
+    /// Every task of a calendar, dated or not (no date range).
+    pub fn tasks(&self, calendar_id: i64) -> ApiResult<Vec<Value>> {
+        let cal = calendar_id.to_string();
+        let data = self.call(
+            "GET",
+            "/1/calendar/pim/task",
+            &[("calendar_id", &cal)],
+            None,
+        )?;
+        Ok(data.as_array().cloned().unwrap_or_default())
+    }
+
     /// Deletes one occurrence of the series `id` (`recurrence_id`: its start from the rule, wall
     /// clock in the series' zone). Without `scope` the server would delete the whole series.
     pub fn delete_occurrence(

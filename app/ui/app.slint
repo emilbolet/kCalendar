@@ -8,11 +8,25 @@ import { TimeGrid, DayHeader, EventBox, AllDayBox } from "timegrid.slint";
 import { MonthView, MonthCell, MonthChip } from "month.slint";
 import { MiniCalendar, MiniDay } from "minical.slint";
 import { AccountWindow } from "account.slint";
+import { TaskWindow } from "task.slint";
 import { PreferencesWindow } from "preferences.slint";
 
-export { Details, Person, EditorWindow, AccountWindow, PreferencesWindow, Day, DayHeader, EventBox, AllDayBox, MonthCell, MonthChip, MiniDay }
+export { Details, Person, EditorWindow, AccountWindow, PreferencesWindow, TaskWindow, Day, DayHeader, EventBox, AllDayBox, MonthCell, MonthChip, MiniDay }
 
 // A calendar in the sidebar: shown or hidden.
+// One task in the sidebar list (Rust: app/src/tasks.rs).
+export struct TaskRow {
+    id: int,
+    title: string,
+    // "Today", "Fri", "9 Jan", "" without a due day
+    due: string,
+    overdue: bool,
+    done: bool,
+    color: color,
+    editable: bool,
+    error: bool,
+}
+
 export struct CalendarRow {
     name: string,
     color: color,
@@ -56,6 +70,14 @@ export component AppWindow inherits Window {
     // the sidebar's calendars; a tick shows or hides one (index, shown)
     in property <[CalendarRow]> calendars;
     callback calendar-toggled(int, bool);
+    // the tasks list: ticked off or not, opened, a new one, done ones shown or not
+    in property <[TaskRow]> task-rows;
+    in property <bool> show-done;
+    in property <int> done-count;
+    callback task-toggled(int, bool);
+    callback open-task(int);
+    callback new-task();
+    callback show-done-toggled(bool);
     // 0 day, 1 work week, 2 week, 3 month
     in property <int> view: 2;
 
@@ -136,6 +158,11 @@ export component AppWindow inherits Window {
     property <bool> confirm-delete;
 
     function open-card(occ: int, x: length, y: length, w: length) {
+        // a task's chip (Rust gives it -1 - its id): the task window, not the card
+        if (occ < 0) {
+            root.open-task(-1 - occ);
+            return;
+        }
         root.anchor-x = x;
         root.anchor-y = y;
         root.anchor-w = w;
@@ -173,6 +200,7 @@ export component AppWindow inherits Window {
                 if (event.text == "q" || event.text == "Q") { root.quit(); return accept; }
                 if (event.text == "n" || event.text == "N") { root.new-event(); return accept; }
                 if (event.text == "m" || event.text == "M") { root.new-meeting(); return accept; }
+                if (event.text == "t" || event.text == "T") { root.new-task(); return accept; }
                 if (event.text == "r" || event.text == "R") { root.sync-now(); return accept; }
                 if (event.text == ",") { root.preferences(); return accept; }
                 return reject;
@@ -252,7 +280,8 @@ export component AppWindow inherits Window {
                 if root.width >= 900px: VerticalLayout {
                     padding: 10px;
                     padding-top: 4px;
-                    alignment: start;
+                    // the tasks list takes the height left
+                    width: 230px;
                     MiniCalendar {
                         title: root.mini-title;
                         days: root.mini-days;
@@ -286,6 +315,90 @@ export component AppWindow inherits Window {
                             checked: c.shown;
                             toggled => { root.calendar-toggled(i, self.checked); }
                         }
+                    }
+
+                    // -- tasks --------------------------------------------------------------
+                    if root.calendars.length > 0: Rectangle { height: 10px; }
+                    if root.calendars.length > 0: HorizontalLayout {
+                        Text {
+                            text: "Tasks";
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: Palette.foreground;
+                            opacity: 0.75;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Rectangle {
+                            width: 22px;
+                            height: 22px;
+                            border-radius: 11px;
+                            background: add-task.has-hover ? Palette.foreground.transparentize(0.9) : transparent;
+                            Text {
+                                text: "+";
+                                font-size: 16px;
+                                color: Palette.foreground;
+                            }
+                            add-task := TouchArea { clicked => { root.new-task(); } }
+                        }
+                    }
+                    if root.calendars.length > 0: ScrollView {
+                        vertical-stretch: 1;
+                        min-height: 60px;
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: 2px;
+                            for t in root.task-rows: HorizontalLayout {
+                                spacing: 4px;
+                                CheckBox {
+                                    checked: t.done;
+                                    enabled: t.editable;
+                                    toggled => { root.task-toggled(t.id, self.checked); }
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    min-height: 24px;
+                                    title-text := Text {
+                                        x: 0;
+                                        width: parent.width - due-label.width - 4px;
+                                        text: t.title;
+                                        color: t.error ? #e01b24 : Palette.foreground;
+                                        opacity: t.done ? 0.5 : 1.0;
+                                        font-size: 13px;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+                                    // done: struck through (Slint text has no strike-through)
+                                    if t.done: Rectangle {
+                                        x: 0;
+                                        y: parent.height / 2;
+                                        width: min(title-text.preferred-width, title-text.width);
+                                        height: 1px;
+                                        background: Palette.foreground.transparentize(0.5);
+                                    }
+                                    due-label := Text {
+                                        x: parent.width - self.width;
+                                        text: t.due;
+                                        color: t.overdue ? #e01b24 : Palette.foreground;
+                                        opacity: t.overdue ? 1.0 : 0.6;
+                                        font-size: 11px;
+                                        vertical-alignment: center;
+                                    }
+                                    TouchArea { clicked => { root.open-task(t.id); } }
+                                }
+                            }
+                            if root.task-rows.length == 0: Text {
+                                text: root.show-done ? "No tasks" : "Nothing to do";
+                                font-size: 12px;
+                                color: Palette.foreground;
+                                opacity: 0.5;
+                            }
+                        }
+                    }
+                    if root.calendars.length > 0 && (root.done-count > 0 || root.show-done): CheckBox {
+                        text: "Show done (" + root.done-count + ")";
+                        checked: root.show-done;
+                        toggled => { root.show-done-toggled(self.checked); }
                     }
                 }
 

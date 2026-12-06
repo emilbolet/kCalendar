@@ -17,7 +17,8 @@ use crate::model::{
     self, local_timezone, random_kmeet_url, Contact, Event, Moved, OccurrenceOp, Profile, When,
 };
 use crate::recur;
-use crate::store::{Store, StoredEvent};
+use crate::store::{Store, StoredEvent, StoredTask};
+use crate::task::{self, Task};
 
 /// The API refuses long ranges (31 days worked, 92 did not), so the window is fetched in chunks.
 pub const CHUNK_DAYS: i64 = 28;
@@ -296,6 +297,18 @@ fn push(store: &Store, api: &InfomaniakApi) -> Result<Vec<String>> {
             },
         }
     }
+    for row in store.dirty_tasks()? {
+        if read_only.contains(&row.task.calendar_id) {
+            store.mark_task_error(row.local_id, "This calendar is read-only")?;
+            continue;
+        }
+        if let Err(e) = push_task(store, api, &row) {
+            match e.downcast_ref::<ApiError>() {
+                Some(ApiError::Network(_)) | Some(ApiError::Auth) => return Err(e),
+                _ => store.mark_task_error(row.local_id, &format!("{e:#}"))?,
+            }
+        }
+    }
     Ok(notes)
 }
 
@@ -490,7 +503,7 @@ fn pull(
 
     let mut unreadable = Vec::new();
     for cal in &cals {
-        match pull_calendar(store, api, cal, &windows) {
+        match pull_calendar(store, api, cal, &windows).and_then(|_| pull_tasks(store, api, cal)) {
             // Some read-only calendars cannot be listed at all (the suggested public-holiday one
             // answers HTTP 500 for any range): skip them, so the other calendars still sync.
             Err(e) if cal.read_only && !is_auth(&e) => {
@@ -512,6 +525,67 @@ fn pull(
             unreadable.join(", ")
         )]
     })
+}
+
+/// Every task of `cal` (the task list has no date range), and the ones gone from the server.
+fn pull_tasks(store: &Store, api: &InfomaniakApi, cal: &crate::model::Calendar) -> Result<()> {
+    let mut seen = HashSet::new();
+    for raw in api.tasks(cal.id)? {
+        match Task::from_api(&raw) {
+            Ok(t) => {
+                seen.extend(t.server_id);
+                store.apply_server_task(&t, &raw)?;
+            }
+            Err(e) => log::warn!("skipping a task: {e:#}"),
+        }
+    }
+    for row in store.synced_tasks(cal.id)? {
+        if !row.dirty && row.task.server_id.is_some_and(|id| !seen.contains(&id)) {
+            store.forget_task(row.local_id)?;
+        }
+    }
+    Ok(())
+}
+
+/// The tasks changed here: DELETE, POST, or PUT on the server's copy (merged, see `task::merge`).
+fn push_task(store: &Store, api: &InfomaniakApi, row: &StoredTask) -> Result<()> {
+    let t = &row.task;
+    if row.deleted {
+        if let Some(id) = t.server_id {
+            api.delete_event(id, t.calendar_id, false)?;
+        }
+        return store.forget_task(row.local_id);
+    }
+    let fresh = match t.server_id {
+        Some(id) => match api.event(id) {
+            Ok(v) => Some(v),
+            Err(ApiError::NotFound) => None, // deleted on the server meanwhile: made again
+            Err(e) => return Err(e.into()),
+        },
+        None => None,
+    };
+    match fresh {
+        Some(fresh_raw) => {
+            let fresh_t = Task::from_api(&fresh_raw)?;
+            let merged = match row.server_raw.as_ref().map(Task::from_api).transpose()? {
+                Some(base) => task::merge(t, &base, &fresh_t),
+                None => t.clone(),
+            };
+            let id = fresh_t.server_id.unwrap_or_default();
+            api.update_event(id, &merged.to_api(Some(&fresh_raw)))?;
+            let raw = api.event(id).unwrap_or(fresh_raw);
+            store.mark_task_pushed(row.local_id, &merged, &raw)?;
+        }
+        None => {
+            let mut new = t.clone();
+            new.server_id = None;
+            let id = api.create_event(&new.to_api(None))?;
+            new.server_id = Some(id);
+            let raw = api.event(id).unwrap_or(Value::Null);
+            store.mark_task_pushed(row.local_id, &new, &raw)?;
+        }
+    }
+    Ok(())
 }
 
 /// The address book, at most once an hour. Only a network problem stops the round.
@@ -654,6 +728,10 @@ fn list_window(
             let Some(id) = item["id"].as_i64() else {
                 continue;
             };
+            // tasks due in the window are listed too: they come from the task list (pull_tasks)
+            if item["type"].as_str() == Some(task::TODO) {
+                continue;
+            }
             // recurring events come once per occurrence with the same id
             let i = *index.entry(id).or_insert_with(|| {
                 listed.push((

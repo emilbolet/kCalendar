@@ -1,0 +1,195 @@
+// The task window: title, calendar, due day, priority, done, notes. One at a time, like the event
+// editor. Rust (app/src/task_window.rs) fills it and reads it back.
+
+import { Button, CheckBox, ComboBox, LineEdit, Palette, TextEdit } from "std-widgets.slint";
+import { DateField } from "editor.slint";
+import { MiniDay } from "minical.slint";
+
+component Label inherits Text {
+    color: Palette.foreground;
+    font-size: 13px;
+    vertical-alignment: center;
+    horizontal-alignment: right;
+    width: 70px;
+}
+
+export component TaskWindow inherits Window {
+    title: root.is-new ? "New task – kCalendar" : "Edit task – kCalendar";
+    icon: @image-url("kcalendar.svg");
+    preferred-width: 440px;
+    preferred-height: 440px;
+    min-width: 380px;
+    min-height: 380px;
+
+    in property <bool> is-new;
+    // a task of a read-only calendar: shown, not changed
+    in property <bool> read-only;
+    in-out property <string> title-text;
+    in property <[string]> calendars;
+    in property <[color]> calendar-colors;
+    in-out property <int> calendar-index;
+    in-out property <bool> has-due;
+    in property <string> due-text;
+    in property <string> mini-title;
+    in property <[MiniDay]> mini-days;
+    in property <[int]> mini-weeks;
+    // 0 high, 1 normal, 2 low
+    in-out property <int> priority-index: 1;
+    in-out property <bool> done;
+    in-out property <string> notes;
+    in property <string> error;
+    property <bool> confirm-delete;
+
+    callback picker-opened();
+    callback picker-prev();
+    callback picker-next();
+    callback picker-picked(int);
+    callback save();
+    callback cancel();
+    callback delete();
+
+    forward-focus: title-edit;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            spacing: 10px;
+            Label { text: "Title"; }
+            title-edit := LineEdit {
+                text <=> root.title-text;
+                placeholder-text: "What is to be done";
+                enabled: !root.read-only;
+                accepted => { root.save(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Label { text: "Calendar"; }
+            HorizontalLayout {
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 14px;
+                        height: 14px;
+                        border-radius: 3px;
+                        background: root.calendar-colors[root.calendar-index];
+                    }
+                }
+                ComboBox {
+                    model: root.calendars;
+                    current-index <=> root.calendar-index;
+                    enabled: !root.read-only;
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Label { text: "Due"; }
+            CheckBox {
+                text: root.has-due ? "" : "No due day";
+                checked <=> root.has-due;
+                enabled: !root.read-only;
+            }
+            if root.has-due: DateField {
+                which: 0;
+                text: root.due-text;
+                mini-title: root.mini-title;
+                mini-days: root.mini-days;
+                mini-weeks: root.mini-weeks;
+                opened(w) => { root.picker-opened(); }
+                prev => { root.picker-prev(); }
+                next => { root.picker-next(); }
+                picked(w, i) => { root.picker-picked(i); }
+            }
+            if !root.has-due: Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Label { text: "Priority"; }
+            ComboBox {
+                model: ["High", "Normal", "Low"];
+                current-index <=> root.priority-index;
+                enabled: !root.read-only;
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Label { text: ""; }
+            CheckBox {
+                text: "Done";
+                checked <=> root.done;
+                enabled: !root.read-only;
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            vertical-stretch: 1;
+            VerticalLayout {
+                Label { text: "Notes"; height: 28px; }
+                Rectangle { }
+            }
+            TextEdit {
+                text <=> root.notes;
+                wrap: word-wrap;
+                enabled: !root.read-only;
+            }
+        }
+        if root.read-only: Text {
+            text: "This calendar is read-only: the task cannot be changed here.";
+            color: Palette.foreground;
+            opacity: 0.7;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        if root.error != "": Text {
+            text: root.error;
+            color: #e01b24;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+
+        if root.confirm-delete: VerticalLayout {
+            spacing: 8px;
+            Text {
+                text: "Delete “" + (root.title-text == "" ? "New task" : root.title-text) + "”?";
+                color: Palette.foreground;
+                font-size: 13px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                Button {
+                    text: "Keep it";
+                    clicked => { root.confirm-delete = false; }
+                }
+                Button {
+                    text: "Delete";
+                    primary: true;
+                    clicked => { root.delete(); }
+                }
+            }
+        }
+        if !root.confirm-delete: HorizontalLayout {
+            spacing: 8px;
+            if !root.is-new && !root.read-only: Button {
+                text: "Delete";
+                clicked => { root.confirm-delete = true; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: root.read-only ? "Close" : "Cancel";
+                clicked => { root.cancel(); }
+            }
+            if !root.read-only: Button {
+                text: "Save";
+                primary: true;
+                clicked => { root.save(); }
+            }
+        }
+    }
+}

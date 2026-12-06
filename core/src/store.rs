@@ -11,6 +11,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::model::{Calendar, Contact, Event, KmeetOptions, OccurrenceOp};
+use crate::task::Task;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS calendars (
@@ -50,6 +51,17 @@ CREATE TABLE IF NOT EXISTS occurrence_ops (
     op       TEXT NOT NULL,
     notify   INTEGER NOT NULL DEFAULT 0
 );
+-- tasks (task::Task as JSON), synced like events
+CREATE TABLE IF NOT EXISTS tasks (
+    local_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id   INTEGER UNIQUE,
+    calendar_id INTEGER NOT NULL,
+    data        TEXT NOT NULL,
+    server_raw  TEXT,
+    dirty       INTEGER NOT NULL DEFAULT 0,
+    deleted     INTEGER NOT NULL DEFAULT 0,
+    error       TEXT
+);
 CREATE TABLE IF NOT EXISTS fired (
     key TEXT PRIMARY KEY,
     at  INTEGER NOT NULL
@@ -72,6 +84,17 @@ pub struct QueuedOp {
     pub op: OccurrenceOp,
     /// Tell the participants by e-mail.
     pub notify: bool,
+}
+
+/// A task as stored, with the same sync flags as [`StoredEvent`].
+#[derive(Debug, Clone)]
+pub struct StoredTask {
+    pub local_id: i64,
+    pub task: Task,
+    pub server_raw: Option<Value>,
+    pub dirty: bool,
+    pub deleted: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -548,6 +571,191 @@ impl Store {
             c.execute(
                 "UPDATE events SET data = ?2 WHERE local_id = ?1",
                 params![local_id, data],
+            )?;
+            Ok(())
+        })?;
+        self.bump();
+        Ok(())
+    }
+
+    // -- tasks -----------------------------------------------------------------------------------
+
+    fn load_tasks(&self, sql_where: &str, args: impl rusqlite::Params) -> Result<Vec<StoredTask>> {
+        self.with(|c| {
+            let mut st = c.prepare(&format!(
+                "SELECT local_id, data, server_raw, dirty, deleted, error FROM tasks
+                 WHERE {sql_where} ORDER BY local_id"
+            ))?;
+            let rows = st.query_map(args, |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, bool>(3)?,
+                    r.get::<_, bool>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                let (local_id, data, raw, dirty, deleted, error) = r?;
+                out.push(StoredTask {
+                    local_id,
+                    task: serde_json::from_str(&data)?,
+                    server_raw: raw.map(|s| serde_json::from_str(&s)).transpose()?,
+                    dirty,
+                    deleted,
+                    error,
+                });
+            }
+            Ok(out)
+        })
+    }
+
+    /// Every task not deleted, for the views.
+    pub fn tasks(&self) -> Result<Vec<StoredTask>> {
+        self.load_tasks("deleted = 0", [])
+    }
+
+    pub fn task(&self, local_id: i64) -> Result<Option<StoredTask>> {
+        Ok(self.load_tasks("local_id = ?1", [local_id])?.pop())
+    }
+
+    pub fn task_by_server_id(&self, server_id: i64) -> Result<Option<StoredTask>> {
+        Ok(self.load_tasks("server_id = ?1", [server_id])?.pop())
+    }
+
+    pub fn dirty_tasks(&self) -> Result<Vec<StoredTask>> {
+        self.load_tasks("dirty = 1", [])
+    }
+
+    pub fn synced_tasks(&self, calendar_id: i64) -> Result<Vec<StoredTask>> {
+        self.load_tasks("server_id IS NOT NULL AND calendar_id = ?1", [calendar_id])
+    }
+
+    /// A task changed in the UI (`local_id` None: a new one), marked for the push.
+    pub fn save_task_local(&self, local_id: Option<i64>, task: &Task) -> Result<i64> {
+        let data = serde_json::to_string(task)?;
+        let id = self.with(|c| match local_id {
+            Some(id) => {
+                c.execute(
+                    "UPDATE tasks SET data = ?2, calendar_id = ?3, dirty = 1, error = NULL
+                     WHERE local_id = ?1",
+                    params![id, data, task.calendar_id],
+                )?;
+                Ok(id)
+            }
+            None => {
+                c.execute(
+                    "INSERT INTO tasks (server_id, calendar_id, data, dirty) VALUES (?1, ?2, ?3, 1)",
+                    params![task.server_id, task.calendar_id, data],
+                )?;
+                Ok(c.last_insert_rowid())
+            }
+        })?;
+        self.bump();
+        Ok(id)
+    }
+
+    /// Deleted in the UI: dropped if never synced, else kept as a tombstone for the push.
+    pub fn delete_task_local(&self, local_id: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "DELETE FROM tasks WHERE local_id = ?1 AND server_id IS NULL",
+                [local_id],
+            )?;
+            c.execute(
+                "UPDATE tasks SET deleted = 1, dirty = 1 WHERE local_id = ?1",
+                [local_id],
+            )?;
+            Ok(())
+        })?;
+        self.bump();
+        Ok(())
+    }
+
+    pub fn mark_task_pushed(&self, local_id: i64, task: &Task, raw: &Value) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE tasks SET server_id = ?2, data = ?3, server_raw = ?4, dirty = 0, error = NULL
+                 WHERE local_id = ?1",
+                params![local_id, task.server_id, serde_json::to_string(task)?, raw.to_string()],
+            )?;
+            Ok(())
+        })?;
+        self.bump();
+        Ok(())
+    }
+
+    pub fn mark_task_error(&self, local_id: i64, message: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE tasks SET error = ?2 WHERE local_id = ?1",
+                params![local_id, message],
+            )?;
+            Ok(())
+        })?;
+        self.bump();
+        Ok(())
+    }
+
+    /// Back to the server's copy (a change the server keeps refusing); never synced: dropped.
+    pub fn discard_task_change(&self, local_id: i64) -> Result<()> {
+        let Some(row) = self.task(local_id)? else {
+            return Ok(());
+        };
+        let server = match &row.server_raw {
+            Some(raw) if row.task.server_id.is_some() => Some(Task::from_api(raw)?),
+            _ => None,
+        };
+        let Some(task) = server else {
+            return self.forget_task(local_id);
+        };
+        self.with(|c| {
+            c.execute(
+                "UPDATE tasks SET data = ?2, calendar_id = ?3, dirty = 0, deleted = 0, error = NULL
+                 WHERE local_id = ?1",
+                params![local_id, serde_json::to_string(&task)?, task.calendar_id],
+            )?;
+            Ok(())
+        })?;
+        self.bump();
+        Ok(())
+    }
+
+    pub fn forget_task(&self, local_id: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute("DELETE FROM tasks WHERE local_id = ?1", [local_id])?;
+            Ok(())
+        })?;
+        self.bump();
+        Ok(())
+    }
+
+    /// A server copy arrived: clean rows are replaced, dirty ones left to the push's merge.
+    pub fn apply_server_task(&self, task: &Task, raw: &Value) -> Result<()> {
+        let Some(server_id) = task.server_id else {
+            return Ok(());
+        };
+        let existing = self.task_by_server_id(server_id)?;
+        if existing.as_ref().is_some_and(|e| e.dirty) {
+            return Ok(());
+        }
+        if existing
+            .as_ref()
+            .is_some_and(|old| old.task == *task && old.server_raw.as_ref() == Some(raw))
+        {
+            return Ok(());
+        }
+        let data = serde_json::to_string(task)?;
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO tasks (server_id, calendar_id, data, server_raw, dirty, deleted)
+                 VALUES (?1, ?2, ?3, ?4, 0, 0)
+                 ON CONFLICT(server_id) DO UPDATE SET
+                   calendar_id = excluded.calendar_id, data = excluded.data,
+                   server_raw = excluded.server_raw, error = NULL",
+                params![server_id, task.calendar_id, data, raw.to_string()],
             )?;
             Ok(())
         })?;

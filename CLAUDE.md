@@ -33,27 +33,34 @@ core/               kcalendar-core: no UI, testable headless
   src/settings.rs   preferences as settings.json in the config folder (default reminder, sync minutes, keep
                     running, hidden calendars, last view); missing fields take defaults
   src/probe.rs      `--probe`: the API's answers anonymised (redact()), written to ~/kcalendar-probe.json
+  src/task.rs       Task (the calendar's to-dos: `type: "todo"`), from_api / to_api (a PUT needs start/end +
+                    zones), set_done (progress follows), merge()
   src/recur.rs      occurrences() of a series in a date window (rrule crate, minus deleted / plus changed
                     occurrences), moved_at(), end_before() for "this and later"
   src/store.rs      SQLite (rusqlite, bundled): events as JSON + server_raw + dirty/deleted/error flags, revision;
                     `fired` (reminders shown); a save that changes only local-only fields is not marked dirty;
                     `contacts`; `push_request` (send invitations / make a kMeet room) until the push;
                     `occurrence_ops` (single-occurrence changes) until the push;
-                    discard_local_change() goes back to server_raw
+                    discard_local_change() goes back to server_raw; `tasks` (own table, same flags)
   src/sync.rs       SyncEngine thread: push dirty rows (kMeet room via POST /1/kmeet/rooms, then PUT; a refused
                     room falls back to a plain link), pull a window (180 days back, 540 ahead, plus months
                     browsed to: request_range) in 28-day chunks, server deletions, merge(), profile +
-                    contacts (hourly); interval from the preferences, 30 s retries while offline
+                    contacts (hourly); tasks per calendar (GET /pim/task, after its events; pushed after
+                    events); interval from the preferences, 30 s retries while offline
   tests/mock_sync.rs  end-to-end sync against the mock server
 app/                kcalendar: the Slint UI
   ui/app.slint      main window (toolbar, header + all-day row, time grid, status line, details popup)
   ui/details.slint  the event details card (texts and flags come from details.rs)
   ui/editor.slint   the editor window (a separate window, one at a time)
   ui/account.slint  "Connect Infomaniak" window (token help, paste, check)
+  ui/task.slint     the task window (title, calendar, due day, priority, done, notes; one at a time)
   ui/preferences.slint  the Preferences window (saved at once by src/preferences.rs)
   ui/timegrid.slint day / work week / week grid;  ui/month.slint month grid;  ui/minical.slint mini calendar
   src/week.rs       week layout in hours/days (lanes, all-day rows), one box per occurrence, unit-tested
   src/details.rs    what the details card shows (when text, rule in words, people), unit-tested
+  src/tasks.rs      sidebar task rows (order, due labels, overdue), which tasks show, chips on the due day,
+                    priority choices; unit-tested
+  src/task_window.rs  opens TaskWindow and moves values between it and Task
   src/view.rs       View + Nav: range shown, stepping, title
   src/month.rs      month view chips per day cell, unit-tested
   src/minical.rs    mini calendar month grid with ISO week numbers, unit-tested
@@ -108,6 +115,8 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
   ghost shows where it lands; on release the view reports days/minutes (`move-event`), never times.
   In the time grid a drag held near the top/bottom edge scrolls it (a Timer); distances count the
   scrolling once (`track()`: `mouse-y` inside the scrolled content already includes it).
+- **Tasks** live apart from events (own table, list, window). In the grid a task's chip is an all-day box /
+  month chip with `task: true`; Slint gets `occ = -1 - task id`, so a click opens the task window, not the card.
 - Colours come from Slint's `Palette`, so light and dark both work. Check both.
 
 ## Testing rules
@@ -144,8 +153,8 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 
 ## Not done yet (roadmap, roughly in order)
 
-1. Tasks (the calendar's to-dos, `/pim/task`).
-2. Recurrence: "this and later" from the editor (only drags split a series so far).
+1. Recurrence: "this and later" from the editor (only drags split a series so far).
+2. Tasks: reminders for tasks, dragging a task's chip to another day, subtasks (`parent_id`?).
 3. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
    the details card; Windows/macOS notifications have no buttons yet.
 4. Participants: kMeet options for an existing event's room (the API has no update for rooms?).

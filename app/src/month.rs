@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use chrono::{Duration, Local, NaiveDate, NaiveTime};
 use kcalendar_core::model::{Calendar, When};
 use kcalendar_core::recur;
-use kcalendar_core::store::StoredEvent;
+use kcalendar_core::store::{StoredEvent, StoredTask};
 
 use crate::week::{parse_color, FALLBACK_COLOR};
 
@@ -29,12 +29,15 @@ pub struct Chip {
     /// In a writable calendar: it can be dragged to another day.
     pub editable: bool,
     pub occurrence: When,
+    /// A task due that day (`local_id` is the task's), not an event.
+    pub task: bool,
 }
 
 /// Chips for `ndays` days from `first`, in local time. Each day an event touches gets a chip; long
 /// events come first in a cell, then the rest by start time.
 pub fn layout(
     events: &[StoredEvent],
+    tasks: &[&StoredTask],
     cals: &[Calendar],
     first: NaiveDate,
     ndays: usize,
@@ -108,11 +111,40 @@ pub fn layout(
                         error: row.error.is_some(),
                         editable: writable.contains(&ev.calendar_id) && moved.is_none(),
                         occurrence: when.clone(),
+                        task: false,
                     },
                 ));
                 day += Duration::days(1);
             }
         }
+    }
+    // tasks on their due day, after the day's all-day events
+    for (cell, t) in crate::tasks::due_in(tasks, first, ndays) {
+        let due = first + Duration::days(cell as i64);
+        chips.push((
+            (cell, false, due.and_time(NaiveTime::MIN), 0),
+            Chip {
+                local_id: t.local_id,
+                cell,
+                index: 0,
+                count: 0,
+                title: crate::tasks::chip_title(&t),
+                time: String::new(),
+                long: true,
+                color: colors
+                    .get(&t.task.calendar_id)
+                    .copied()
+                    .unwrap_or(FALLBACK_COLOR),
+                dirty: t.dirty,
+                error: t.error.is_some(),
+                editable: false,
+                occurrence: When::AllDay {
+                    start: due,
+                    end: due + Duration::days(1),
+                },
+                task: true,
+            },
+        ));
     }
     chips.sort_by_key(|(key, _)| *key);
     let mut per_cell = vec![0usize; ndays];
@@ -193,7 +225,7 @@ mod tests {
                 None,
             ),
         ];
-        let chips = layout(&evs, &[], first, 42);
+        let chips = layout(&evs, &[], &[], first, 42);
         let wed: Vec<(i64, usize, usize, &str)> = chips
             .iter()
             .filter(|c| c.cell == 2)
@@ -212,7 +244,7 @@ mod tests {
     #[test]
     fn repeating_event_in_every_cell() {
         let evs = [row(1, timed(1, 9, 10), Some("FREQ=WEEKLY"))];
-        let chips = layout(&evs, &[], d(11, 30), 42);
+        let chips = layout(&evs, &[], &[], d(11, 30), 42);
         let cells: Vec<usize> = chips.iter().map(|c| c.cell).collect();
         // Tuesdays 1, 8, 15, 22, 29 December and 5 January
         assert_eq!(cells, [1, 8, 15, 22, 29, 36]);

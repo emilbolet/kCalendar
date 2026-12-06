@@ -99,6 +99,29 @@ class FakeInfomaniak:
             self.events[self.next_id] = ev
             return self.next_id
 
+    def add_task(self, **t):
+        """A task (`type: "todo"`), as the real POST makes one (seen 2026-12-06): no start/end."""
+        with self.lock:
+            return self.add_task_locked(**t)
+
+    def add_task_locked(self, **t):
+        self.next_id += 1
+        t.update(id=self.next_id, type="todo")
+        for k, v in (("description", ""), ("due_date", None), ("done", False), ("priority", 5),
+                     ("progress", 0)):
+            t.setdefault(k, v)
+        self.touch(t)
+        self.events[self.next_id] = t
+        return self.next_id
+
+    def task_out(self, t):
+        """Like the real answer: `due_date` a bare date or null, no start/end/zones."""
+        o = {k: t.get(k) for k in ("id", "calendar_id", "title", "description", "done", "priority",
+                                   "progress", "created_at", "updated_at")}
+        o.update(type="todo", location="", private=False, raw=None, has_attachments=False,
+                 due_date=t["due_date"][:10] if t.get("due_date") else None)
+        return o
+
     def touch(self, ev):
         """A new `updated_at`, as the real API gives one on every change (also of one occurrence)."""
         self.clock += 1
@@ -123,6 +146,8 @@ class FakeInfomaniak:
         return dt.isoformat()
 
     def out(self, ev, start=None, end=None):
+        if ev.get("type") == "todo":
+            return self.task_out(ev)
         o = dict(ev)
         o.pop("_changed", None)
         o.setdefault("recurrence_exceptions", [])
@@ -148,6 +173,12 @@ class FakeInfomaniak:
         res = []
         for ev in self.events.values():
             if int(ev["calendar_id"]) != int(cal_id):
+                continue
+            if ev.get("type") == "todo":
+                # like the real list: tasks due in the window are listed too
+                due = ev.get("due_date")
+                if due and a.date() <= datetime.strptime(due[:10], "%Y-%m-%d").date() < b.date():
+                    res.append(self.task_out(ev))
                 continue
             etz = ZoneInfo(ev["timezone_start"])
             s = datetime.strptime(ev["start"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=etz)
@@ -221,6 +252,12 @@ def make_handler(fake):
                     if err:
                         return self._send(422, err)
                     return ok(fake.list(q["calendar_id"], q["from"], q["to"]))
+                if p == "/1/calendar/pim/task" and method == "GET":
+                    return ok([fake.task_out(t) for t in fake.events.values()
+                               if t.get("type") == "todo" and int(t["calendar_id"]) == int(q["calendar_id"])])
+                if p == "/1/calendar/pim/event" and method == "POST" and body.get("type") == "todo":
+                    t = {k: v for k, v in body.items() if k not in ("type",)}
+                    return ok(fake.task_out(fake.events[fake.add_task_locked(**t)]))
                 if p == "/1/calendar/pim/event" and method == "POST":
                     err = body_errors(body)
                     if err:
@@ -249,6 +286,25 @@ def make_handler(fake):
                     if method == "GET":
                         return ok(fake.out(fake.events[eid]))
                     scope = (body or {}).get("scope")
+                    if method == "PUT" and fake.events[eid].get("type") == "todo":
+                        # like the real API (2026-12-06): start/end (Y-m-d H:i:s) and the zones are
+                        # required; without them HTTP 500, other formats 422
+                        if not body.get("timezone_start") or not body.get("timezone_end") \
+                                or "start" not in body or "end" not in body:
+                            return self._send(500, {"result": "error", "error": {
+                                "code": "unexpected_error", "description": "An unexpected error occurred"}})
+                        for k in ("start", "end"):
+                            try:
+                                datetime.strptime(str(body[k]), "%Y-%m-%d %H:%M:%S")
+                            except ValueError:
+                                return self._send(422, {"result": "error", "error": {
+                                    "code": "validation_failed", "description": "Validation failed"}})
+                        t = fake.events[eid]
+                        for k in ("calendar_id", "title", "description", "due_date", "done", "priority", "progress"):
+                            if k in body:
+                                t[k] = body[k]
+                        fake.touch(t)
+                        return ok(fake.task_out(t))
                     if method == "PUT":
                         err = body_errors(body)
                         if err:
@@ -335,6 +391,12 @@ if __name__ == "__main__":
     fake.add(calendar_id=101, title="Dinner with Sofie", start=d(4, "18:30"), end=d(4, "21:00"))
     fake.add(calendar_id=102, title="1:1 with Anna", start=d(2, "11:00"), end=d(2, "11:30"), meet_room_url="https://kmeet.infomaniak.com/oneonone")
     fake.add(calendar_id=101, title="Birthday Mum", start=d(9, "00:00"), end=d(10, "00:00"), fullday=True)
+    day = lambda off: f"{today + timedelta(days=off)} 00:00:00"
+    fake.add_task(calendar_id=101, title="Pay the electricity bill", due_date=day(-2), priority=1)
+    fake.add_task(calendar_id=102, title="Send the slides to Anna", due_date=day(1))
+    fake.add_task(calendar_id=101, title="Renew passport", due_date=day(12), description="Photo first.")
+    fake.add_task(calendar_id=102, title="Read the quarterly report")
+    fake.add_task(calendar_id=101, title="Book train tickets", due_date=day(0), done=True, progress=100)
     srv, url = serve(fake, int(sys.argv[1]) if len(sys.argv) > 1 else 8765)
     print(url, flush=True)
     threading.Event().wait()

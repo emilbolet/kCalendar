@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
 use kcalendar_core::model::{Calendar, When};
 use kcalendar_core::recur;
-use kcalendar_core::store::StoredEvent;
+use kcalendar_core::store::{StoredEvent, StoredTask};
 
 pub const FALLBACK_COLOR: (u8, u8, u8) = (0x35, 0x84, 0xe4);
 
@@ -46,6 +46,8 @@ pub struct AllDayBox {
     pub error: bool,
     pub editable: bool,
     pub occurrence: When,
+    /// A task due that day (`local_id` is the task's), not an event.
+    pub task: bool,
 }
 
 /// Calendars that can be written to (drag, edit): known and not read-only.
@@ -88,6 +90,7 @@ fn hours(t: NaiveDateTime, day: NaiveDate) -> f32 {
 /// its occurrences in the week.
 pub fn layout(
     events: &[StoredEvent],
+    tasks: &[&StoredTask],
     cals: &[Calendar],
     first: NaiveDate,
     ndays: usize,
@@ -174,11 +177,35 @@ pub fn layout(
                             error,
                             editable,
                             occurrence: when.clone(),
+                            task: false,
                         });
                     }
                 }
             }
         }
+    }
+    // tasks due in the week: one-day boxes, not dragged
+    for (day, t) in crate::tasks::due_in(tasks, first, ndays) {
+        let due = first + Duration::days(day as i64);
+        allday.push(AllDayBox {
+            local_id: t.local_id,
+            first_day: day,
+            span: 1,
+            row: 0,
+            title: crate::tasks::chip_title(&t),
+            color: colors
+                .get(&t.task.calendar_id)
+                .copied()
+                .unwrap_or(FALLBACK_COLOR),
+            dirty: t.dirty,
+            error: t.error.is_some(),
+            editable: false,
+            occurrence: When::AllDay {
+                start: due,
+                end: due + Duration::days(1),
+            },
+            task: true,
+        });
     }
     assign_lanes(&mut timed);
     assign_rows(&mut allday);
@@ -294,7 +321,7 @@ mod tests {
             timed(2, 1, 13, 30, 14, 0),
             timed(3, 1, 15, 0, 16, 0),
         ];
-        let (boxes, _) = layout(&evs, &[], monday(), 7);
+        let (boxes, _) = layout(&evs, &[], &[], monday(), 7);
         let by_id = |id| boxes.iter().find(|b| b.local_id == id).unwrap();
         assert_eq!((by_id(1).lane, by_id(1).lanes), (0, 2));
         assert_eq!((by_id(2).lane, by_id(2).lanes), (1, 2));
@@ -323,7 +350,7 @@ mod tests {
             is_default: true,
             read_only: false,
         }];
-        let (boxes, _) = layout(&[ev], &cals, monday(), 7);
+        let (boxes, _) = layout(&[ev], &[], &cals, monday(), 7);
         let got: Vec<(usize, f32, &str, bool)> = boxes
             .iter()
             .map(|b| (b.day, b.start_h, b.title.as_str(), b.editable))
@@ -343,7 +370,7 @@ mod tests {
     fn recurring_event_gets_a_box_per_occurrence() {
         let mut ev = timed(7, 1, 9, 0, 9, 15); // Tuesday 1 December
         ev.event.rrule = Some("FREQ=DAILY;COUNT=10".into());
-        let (boxes, _) = layout(&[ev], &[], monday(), 7);
+        let (boxes, _) = layout(&[ev], &[], &[], monday(), 7);
         let days: Vec<usize> = boxes.iter().map(|b| b.day).collect();
         assert_eq!(days, [1, 2, 3, 4, 5, 6]);
         assert!(boxes.iter().all(|b| b.local_id == 7 && b.start_h == 9.0));
@@ -353,6 +380,7 @@ mod tests {
                 e.event.rrule = Some("FREQ=DAILY;COUNT=10".into());
                 e
             }),
+            &[],
             &[],
             monday() + Duration::days(7),
             7,
