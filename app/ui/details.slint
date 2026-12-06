@@ -22,6 +22,7 @@ export struct Details {
     status: string,
     status-is-error: bool,
     can-edit: bool,
+    can-discard: bool,
     recurring: bool,
     can-end-series-here: bool,
     notify-label: string,
@@ -51,6 +52,8 @@ export component DetailsCard inherits Rectangle {
     callback delete(bool, bool);
     callback edit();
     callback dismiss();
+    // throw away the refused change: back to what Infomaniak has
+    callback discard();
 
     background: Palette.background;
     border-radius: 8px;
@@ -173,6 +176,13 @@ export component DetailsCard inherits Rectangle {
             wrap: word-wrap;
             color: root.details.status-is-error ? #e01b24 : Palette.foreground;
             opacity: root.details.status-is-error ? 1 : 0.65;
+        }
+        if root.details.can-discard: HorizontalLayout {
+            alignment: start;
+            Button {
+                text: "Discard my change";
+                clicked => { root.discard(); }
+            }
         }
 
         // -- actions ----------------------------------------------------------------------------

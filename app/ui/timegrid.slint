@@ -23,6 +23,10 @@ export struct EventBox {
     color: color,
     text-color: color,
     dirty: bool,
+    // Infomaniak refused its last change: outlined in red
+    error: bool,
+    // can be dragged (a writable calendar)
+    editable: bool,
 }
 
 export struct AllDayBox {
@@ -33,6 +37,9 @@ export struct AllDayBox {
     title: string,
     color: color,
     text-color: color,
+    dirty: bool,
+    error: bool,
+    editable: bool,
 }
 
 export component TimeGrid {
@@ -88,6 +95,9 @@ export component TimeGrid {
                 height: 20px;
                 border-radius: 4px;
                 background: a.color;
+                opacity: a.dirty ? 0.7 : 1.0;
+                border-width: a.error ? 2px : 0px;
+                border-color: #e01b24;
                 Text {
                     x: 6px;
                     width: parent.width - 10px;
@@ -157,6 +167,8 @@ export component TimeGrid {
                 border-radius: 5px;
                 background: e.color;
                 opacity: e.dirty ? 0.7 : 1.0;
+                border-width: e.error ? 2px : 0px;
+                border-color: #e01b24;
                 clip: true;
                 // whole box for the title, minus the time line at the bottom when it fits
                 Rectangle {

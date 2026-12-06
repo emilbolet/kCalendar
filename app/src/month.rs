@@ -24,6 +24,10 @@ pub struct Chip {
     pub long: bool,
     pub color: (u8, u8, u8),
     pub dirty: bool,
+    /// Infomaniak refused its last change.
+    pub error: bool,
+    /// In a writable calendar: it can be dragged to another day.
+    pub editable: bool,
     pub occurrence: When,
 }
 
@@ -37,6 +41,7 @@ pub fn layout(
 ) -> Vec<Chip> {
     let colors: HashMap<i64, (u8, u8, u8)> =
         cals.iter().map(|c| (c.id, parse_color(&c.color))).collect();
+    let writable = crate::week::writable_ids(cals);
     let last = first + Duration::days(ndays as i64);
     // (cell, long first, start, longer first) sort key with the chip
     let mut chips: Vec<((usize, bool, chrono::NaiveDateTime, i64), Chip)> = Vec::new();
@@ -93,6 +98,8 @@ pub fn layout(
                         long,
                         color,
                         dirty: row.dirty,
+                        error: row.error.is_some(),
+                        editable: writable.contains(&ev.calendar_id),
                         occurrence: when.clone(),
                     },
                 ));

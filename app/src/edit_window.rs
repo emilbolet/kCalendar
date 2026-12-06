@@ -162,6 +162,17 @@ impl Editor {
 
 /// Saves an edited event: `(local_id or None for new, event)`.
 pub type OnSave = Rc<dyn Fn(Option<i64>, &Event, &PushRequest) -> Result<()>>;
+/// Deletes a stored event (all of it, when it repeats): `(local_id, tell the participants)`.
+pub type OnDelete = Rc<dyn Fn(i64, bool) -> Result<()>>;
+
+/// What the editor needs from the app besides the event.
+#[derive(Clone)]
+pub struct Hooks {
+    pub on_save: OnSave,
+    pub on_delete: OnDelete,
+    /// Minutes for the "Default" reminder of timed events (the preferences).
+    pub default_reminder: i32,
+}
 
 /// The one editor window there is at a time.
 #[derive(Clone, Default)]
@@ -247,7 +258,8 @@ fn write_end(win: &EditorWindow, f: &Form) {
     win.set_repeat_options(strings(repeat_labels(f.start_date)));
 }
 
-fn write_form(win: &EditorWindow, f: &Form, cals: &[Calendar]) {
+/// `default_reminder`: the preferences' minutes for "Default" (timed events).
+fn write_form(win: &EditorWindow, f: &Form, cals: &[Calendar], default_reminder: i32) {
     win.set_calendars(strings(cals.iter().map(|c| c.display_name())));
     win.set_calendar_colors(ModelRc::new(VecModel::from(
         cals.iter()
@@ -288,7 +300,8 @@ fn write_form(win: &EditorWindow, f: &Form, cals: &[Calendar]) {
     }
     // all-day events have no reminder by default
     win.set_reminder_options(strings(values.iter().map(|v| match v {
-        None if f.all_day => "Default (none)".to_string(),
+        None if f.all_day => reminders::default_label(reminders::NO_REMINDER),
+        None => reminders::default_label(default_reminder),
         v => reminders::label(*v),
     })));
     win.set_reminder_index(values.iter().position(|v| *v == f.reminder).unwrap_or(0) as i32);
@@ -303,13 +316,27 @@ impl Slot {
         target: Target,
         cals: Vec<Calendar>,
         people: People,
-        on_save: OnSave,
+        hooks: Hooks,
     ) -> Result<()> {
+        let Hooks {
+            on_save,
+            on_delete,
+            default_reminder,
+        } = hooks;
         if let Some(old) = self.0.borrow_mut().take() {
             close(old);
         }
         let win = EditorWindow::new()?;
         win.set_is_new(target.id.is_none());
+        win.set_recurring(target.orig.as_ref().is_some_and(Event::is_recurring));
+        win.set_notify_label(
+            target
+                .orig
+                .as_ref()
+                .map(|o| crate::details::notify_label(&o.attendees))
+                .unwrap_or_default()
+                .into(),
+        );
         win.set_note(
             if target.orig.as_ref().is_some_and(Event::is_recurring) {
                 "This is a repeating event: changes apply to all its occurrences."
@@ -318,7 +345,7 @@ impl Slot {
             }
             .into(),
         );
-        write_form(&win, &form, &cals);
+        write_form(&win, &form, &cals, default_reminder);
         win.set_meet_url(
             target
                 .orig
@@ -437,6 +464,17 @@ impl Slot {
             match result {
                 Ok(()) => close(guard.take().expect("checked above")),
                 Err(msg) => ed.win.set_error(msg.into()),
+            }
+        });
+
+        let slot = self.clone();
+        win.on_delete(move |notify| {
+            let mut guard = slot.0.borrow_mut();
+            let Some(ed) = guard.as_mut() else { return };
+            let Some(id) = ed.target.id else { return };
+            match on_delete(id, notify) {
+                Ok(()) => close(guard.take().expect("checked above")),
+                Err(e) => ed.win.set_error(format!("Could not delete: {e:#}").into()),
             }
         });
 

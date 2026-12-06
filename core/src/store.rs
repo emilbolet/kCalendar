@@ -374,6 +374,34 @@ impl Store {
         Ok(())
     }
 
+    /// Throws away the local change of `local_id` (one the server keeps refusing): back to the last
+    /// server copy, the reminder kept. An event never synced (or without a server copy yet) is
+    /// dropped; the next pull brings back what the server has.
+    pub fn discard_local_change(&self, local_id: i64) -> Result<()> {
+        let Some(row) = self.event(local_id)? else {
+            return Ok(());
+        };
+        let server = match &row.server_raw {
+            Some(raw) if row.event.server_id.is_some() => Some(Event::from_api(raw)?),
+            _ => None,
+        };
+        let Some(mut ev) = server else {
+            return self.forget(local_id);
+        };
+        ev.reminder_minutes = row.event.reminder_minutes;
+        self.with(|c| {
+            c.execute("DELETE FROM push_request WHERE local_id = ?1", [local_id])?;
+            c.execute(
+                "UPDATE events SET data = ?2, calendar_id = ?3, dirty = 0, deleted = 0, error = NULL
+                 WHERE local_id = ?1",
+                params![local_id, serde_json::to_string(&ev)?, ev.calendar_id],
+            )?;
+            Ok(())
+        })?;
+        self.bump();
+        Ok(())
+    }
+
     /// Remove a row for good (pushed delete, or deleted on the server).
     pub fn forget(&self, local_id: i64) -> Result<()> {
         self.with(|c| {
@@ -616,6 +644,54 @@ mod tests {
         changed.title = "Daily".into();
         store.save_local(Some(id), &changed).unwrap();
         assert!(store.event(id).unwrap().unwrap().dirty);
+    }
+
+    #[test]
+    fn discarding_goes_back_to_the_server_copy() {
+        let store = Store::open_in_memory().unwrap();
+        let mut ev = event("Server title");
+        ev.server_id = Some(7);
+        let raw = ev.to_api(None).unwrap();
+        let mut raw = raw;
+        raw["id"] = serde_json::json!(7);
+        let ev = Event::from_api(&raw).unwrap();
+        store.apply_server(&ev, &raw).unwrap();
+        let id = store.by_server_id(7).unwrap().unwrap().local_id;
+
+        let mut mine = ev.clone();
+        mine.title = "Refused".into();
+        mine.reminder_minutes = Some(30);
+        store
+            .save_local_with(
+                Some(id),
+                &mine,
+                &PushRequest {
+                    notify: true,
+                    kmeet: None,
+                },
+            )
+            .unwrap();
+        store.mark_error(id, "nope").unwrap();
+        store.discard_local_change(id).unwrap();
+        let row = store.event(id).unwrap().unwrap();
+        assert_eq!(row.event.title, "Server title");
+        assert_eq!(
+            row.event.reminder_minutes,
+            Some(30),
+            "the reminder is local: kept"
+        );
+        assert!(!row.dirty && row.error.is_none());
+        assert_eq!(store.push_request(id).unwrap(), PushRequest::default());
+
+        // a refused delete comes back
+        store.delete_local(id).unwrap();
+        store.discard_local_change(id).unwrap();
+        assert_eq!(store.events().unwrap().len(), 1);
+
+        // never on the server: gone
+        let new = store.save_local(None, &event("New")).unwrap();
+        store.discard_local_change(new).unwrap();
+        assert!(store.event(new).unwrap().is_none());
     }
 
     #[test]

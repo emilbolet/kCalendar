@@ -26,6 +26,10 @@ pub struct TimedBox {
     pub subtitle: String,
     pub color: (u8, u8, u8),
     pub dirty: bool,
+    /// Infomaniak refused its last change.
+    pub error: bool,
+    /// In a calendar this account can write to: it can be dragged.
+    pub editable: bool,
     /// The occurrence this box shows (the event's own `when` unless it repeats).
     pub occurrence: When,
 }
@@ -38,7 +42,15 @@ pub struct AllDayBox {
     pub row: usize,
     pub title: String,
     pub color: (u8, u8, u8),
+    pub dirty: bool,
+    pub error: bool,
+    pub editable: bool,
     pub occurrence: When,
+}
+
+/// Calendars that can be written to (drag, edit): known and not read-only.
+pub fn writable_ids(cals: &[Calendar]) -> std::collections::HashSet<i64> {
+    cals.iter().filter(|c| !c.read_only).map(|c| c.id).collect()
 }
 
 pub fn parse_color(hex: &str) -> (u8, u8, u8) {
@@ -82,6 +94,7 @@ pub fn layout(
 ) -> (Vec<TimedBox>, Vec<AllDayBox>) {
     let colors: HashMap<i64, (u8, u8, u8)> =
         cals.iter().map(|c| (c.id, parse_color(&c.color))).collect();
+    let writable = writable_ids(cals);
     let last = first + Duration::days(ndays as i64);
     let mut timed: Vec<TimedBox> = Vec::new();
     let mut allday: Vec<AllDayBox> = Vec::new();
@@ -92,6 +105,8 @@ pub fn layout(
             .get(&ev.calendar_id)
             .copied()
             .unwrap_or(FALLBACK_COLOR);
+        let editable = writable.contains(&ev.calendar_id);
+        let error = row.error.is_some();
         let mut title = if ev.title.is_empty() {
             "(no title)".to_string()
         } else {
@@ -130,6 +145,8 @@ pub fn layout(
                                 subtitle: sub.clone(),
                                 color,
                                 dirty: row.dirty,
+                                error,
+                                editable,
                                 occurrence: when.clone(),
                             });
                         }
@@ -145,6 +162,9 @@ pub fn layout(
                             row: 0,
                             title: title.clone(),
                             color,
+                            dirty: row.dirty,
+                            error,
+                            editable,
                             occurrence: when.clone(),
                         });
                     }

@@ -23,6 +23,10 @@ export struct MonthChip {
     color: color,
     text-color: color,
     dirty: bool,
+    // Infomaniak refused its last change: outlined in red
+    error: bool,
+    // can be dragged to another day (a writable calendar)
+    editable: bool,
 }
 
 export component MonthView {
@@ -112,6 +116,8 @@ export component MonthView {
         border-radius: 4px;
         background: e.long ? e.color : (touch.has-hover ? Palette.foreground.transparentize(0.9) : transparent);
         opacity: e.dirty ? 0.7 : 1;
+        border-width: e.error ? 2px : 0px;
+        border-color: #e01b24;
         if e.long: Text {
             x: 6px;
             width: parent.width - 10px;

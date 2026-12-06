@@ -1,15 +1,23 @@
 // kCalendar main window: toolbar with view switch, mini calendar sidebar, the active view (time grid
 // for day / work week / week, or month), the details card and the status line.
 
-import { Button, Palette } from "std-widgets.slint";
+import { Button, CheckBox, Palette, ScrollView } from "std-widgets.slint";
 import { DetailsCard, Details, Person } from "details.slint";
 import { EditorWindow, Day } from "editor.slint";
 import { TimeGrid, DayHeader, EventBox, AllDayBox } from "timegrid.slint";
 import { MonthView, MonthCell, MonthChip } from "month.slint";
 import { MiniCalendar, MiniDay } from "minical.slint";
 import { AccountWindow } from "account.slint";
+import { PreferencesWindow } from "preferences.slint";
 
-export { Details, Person, EditorWindow, AccountWindow, Day, DayHeader, EventBox, AllDayBox, MonthCell, MonthChip, MiniDay }
+export { Details, Person, EditorWindow, AccountWindow, PreferencesWindow, Day, DayHeader, EventBox, AllDayBox, MonthCell, MonthChip, MiniDay }
+
+// A calendar in the sidebar: shown or hidden.
+export struct CalendarRow {
+    name: string,
+    color: color,
+    shown: bool,
+}
 
 // A toolbar button that shows whether it is the active choice.
 component ViewButton inherits Button {
@@ -30,6 +38,10 @@ export component AppWindow inherits Window {
     // shown in a bar under the toolbar when kCalendar is not connected (or the token was refused)
     in property <string> banner;
     callback account();
+    callback preferences();
+    // the sidebar's calendars; a tick shows or hides one (index, shown)
+    in property <[CalendarRow]> calendars;
+    callback calendar-toggled(int, bool);
     // 0 day, 1 work week, 2 week, 3 month
     in property <int> view: 2;
 
@@ -68,9 +80,13 @@ export component AppWindow inherits Window {
     callback delete-occurrence(bool, bool);
     // open the editor for the occurrence whose card is open
     callback edit-selected();
+    // throw away the refused local change of the occurrence whose card is open
+    callback discard-selected();
     // a new event: from the toolbar; by double-click on day `day` at `hour` (a fraction);
     // or by double-click on a month cell (09:00)
     callback new-event();
+    // a new event with a kMeet video meeting (toolbar, Ctrl+M)
+    callback new-meeting();
     callback create-at(int, float);
     callback create-on-cell(int);
     // from the tray or a second start: 0 open, 1 new event, 2 sync now, 3 quit (tray::Command)
@@ -118,6 +134,7 @@ export component AppWindow inherits Window {
             join(url) => { card.close(); root.join-meeting(url); }
             delete(later, notify) => { card.close(); root.delete-occurrence(later, notify); }
             edit => { card.close(); root.edit-selected(); }
+            discard => { card.close(); root.discard-selected(); }
             dismiss => { card.close(); }
         }
     }
@@ -125,7 +142,14 @@ export component AppWindow inherits Window {
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(event) => {
-            if (event.modifiers.control && (event.text == "q" || event.text == "Q")) { root.quit(); return accept; }
+            if (event.modifiers.control) {
+                if (event.text == "q" || event.text == "Q") { root.quit(); return accept; }
+                if (event.text == "n" || event.text == "N") { root.new-event(); return accept; }
+                if (event.text == "m" || event.text == "M") { root.new-meeting(); return accept; }
+                if (event.text == "r" || event.text == "R") { root.sync-now(); return accept; }
+                if (event.text == ",") { root.preferences(); return accept; }
+                return reject;
+            }
             if (event.text == Key.LeftArrow) { root.previous(); return accept; }
             if (event.text == Key.RightArrow) { root.next(); return accept; }
             if (event.text == "t") { root.today(); return accept; }
@@ -169,6 +193,7 @@ export component AppWindow inherits Window {
                 }
                 Rectangle { width: 6px; }
                 Button { text: "New event"; clicked => { root.new-event(); } }
+                Button { text: "Meeting"; clicked => { root.new-meeting(); } }
                 Button { text: "Sync now"; clicked => { root.sync-now(); } }
             }
 
@@ -208,6 +233,32 @@ export component AppWindow inherits Window {
                         prev => { root.mini-prev(); }
                         next => { root.mini-next(); }
                         picked(i) => { root.mini-picked(i); }
+                    }
+                    if root.calendars.length > 0: Rectangle { height: 10px; }
+                    if root.calendars.length > 0: Text {
+                        text: "Calendars";
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: Palette.foreground;
+                        opacity: 0.75;
+                    }
+                    for c[i] in root.calendars: HorizontalLayout {
+                        spacing: 6px;
+                        // the calendar's colour
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 10px;
+                                height: 10px;
+                                border-radius: 5px;
+                                background: c.color;
+                            }
+                        }
+                        CheckBox {
+                            text: c.name;
+                            checked: c.shown;
+                            toggled => { root.calendar-toggled(i, self.checked); }
+                        }
                     }
                 }
 
@@ -251,6 +302,17 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     vertical-alignment: center;
                 }
+                Text {
+                    text: "Preferences…";
+                    font-size: 12px;
+                    color: Palette.accent-background;
+                    vertical-alignment: center;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.preferences(); }
+                    }
+                }
+                Rectangle { width: 12px; }
                 account-link := Text {
                     text: "Account…";
                     font-size: 12px;

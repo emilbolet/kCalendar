@@ -43,6 +43,10 @@ file only you can read when there is no keyring.
 
 `KCALENDAR_TOKEN=... make run` uses a token without saving it.
 
+If something looks wrong with your account, `kcalendar --probe` writes `~/kcalendar-probe.json`
+with the API's answers, titles, names, places and e-mail addresses removed, for diagnosis.
+`kcalendar --forget-token` removes the saved token.
+
 ## License
 
 MIT

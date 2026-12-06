@@ -28,20 +28,27 @@ core/               kcalendar-core: no UI, testable headless
                     file; a non-default API base never touches the keyring (file in the data folder)
   src/api.rs        InfomaniakApi (ureq, blocking), check_account() for the account window. ApiError: Network (offline/5xx/429), Auth (401/403), NotFound, Api
   src/model.rs      Calendar, Event, When (Timed/AllDay), from_api / to_api
-  src/reminders.rs  due(): which reminders to show now (default 10 min for timed, none for all-day), unit-tested
+  src/reminders.rs  due(): which reminders to show now (default from the preferences, 10 min unless changed;
+                    none for all-day), unit-tested
+  src/settings.rs   preferences as settings.json in the config folder (default reminder, sync minutes, keep
+                    running, hidden calendars); missing fields take defaults
+  src/probe.rs      `--probe`: the API's answers anonymised (redact()), written to ~/kcalendar-probe.json
   src/recur.rs      occurrences() of a series in a date window (rrule crate), end_before() for "this and later"
   src/store.rs      SQLite (rusqlite, bundled): events as JSON + server_raw + dirty/deleted/error flags, revision;
                     `fired` (reminders shown); a save that changes only local-only fields is not marked dirty;
-                    `contacts`; `push_request` (send invitations / make a kMeet room) until the push
+                    `contacts`; `push_request` (send invitations / make a kMeet room) until the push;
+                    discard_local_change() goes back to server_raw
   src/sync.rs       SyncEngine thread: push dirty rows (kMeet room via POST /1/kmeet/rooms, then PUT; a refused
-                    room falls back to a plain link), pull a window in 28-day chunks, server deletions, merge(),
-                    profile + contacts (hourly); notes for the status line
+                    room falls back to a plain link), pull a window (180 days back, 540 ahead, plus months
+                    browsed to: request_range) in 28-day chunks, server deletions, merge(), profile +
+                    contacts (hourly); interval from the preferences, 30 s retries while offline
   tests/mock_sync.rs  end-to-end sync against the mock server
 app/                kcalendar: the Slint UI
   ui/app.slint      main window (toolbar, header + all-day row, time grid, status line, details popup)
   ui/details.slint  the event details card (texts and flags come from details.rs)
   ui/editor.slint   the editor window (a separate window, one at a time)
   ui/account.slint  "Connect Infomaniak" window (token help, paste, check)
+  ui/preferences.slint  the Preferences window (saved at once by src/preferences.rs)
   ui/timegrid.slint day / work week / week grid;  ui/month.slint month grid;  ui/minical.slint mini calendar
   src/week.rs       week layout in hours/days (lanes, all-day rows), one box per occurrence, unit-tested
   src/details.rs    what the details card shows (when text, rule in words, people), unit-tested
@@ -52,6 +59,7 @@ app/                kcalendar: the Slint UI
                     (suggestions, typed addresses), finish() = attendees + kMeet + PushRequest; unit-tested
   src/edit_window.rs  opens EditorWindow and moves values between it and Form
   src/account.rs    the account window: checks a token off the UI thread, saves or forgets it
+  src/preferences.rs  the Preferences window: every change saved at once, then applied (engine, tray)
   src/tray.rs       tray icon (Linux: ksni StatusNotifierItem): Open, New event, Sync now, Start at login, Quit
   src/instance.rs   one instance per data folder (interprocess local socket); a second start shows the first
   src/autostart.rs  start at login with --background (.desktop / LaunchAgent / Run key via reg.exe)

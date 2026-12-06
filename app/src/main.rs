@@ -10,6 +10,7 @@ mod instance;
 mod minical;
 mod month;
 mod notify;
+mod preferences;
 mod tray;
 mod view;
 mod week;
@@ -20,7 +21,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use chrono::{Datelike, Duration, Local, Months, NaiveDate, NaiveDateTime, Timelike};
-use edit_window::{OnSave, People, Target};
+use edit_window::{Hooks, OnDelete, OnSave, People, Target};
 use editor::Form;
 use kcalendar_core::api::InfomaniakApi;
 use kcalendar_core::model::Calendar;
@@ -28,6 +29,7 @@ use kcalendar_core::model::When;
 use kcalendar_core::recur;
 use kcalendar_core::reminders;
 use kcalendar_core::secrets::Secrets;
+use kcalendar_core::settings::Settings;
 use kcalendar_core::store::{PushRequest, Store, StoredEvent};
 use kcalendar_core::sync::{SyncEngine, SyncStatus};
 use kcalendar_core::{config, APP_NAME, VERSION};
@@ -39,6 +41,12 @@ slint::include_modules!();
 
 struct State {
     store: Arc<Store>,
+    /// The sync engine while there is a token (told about months browsed outside its window).
+    engine: Rc<RefCell<Option<SyncEngine>>>,
+    settings: Rc<RefCell<Settings>>,
+    settings_file: std::path::PathBuf,
+    /// The sidebar's calendars, in its order (ids).
+    calendar_ids: Vec<i64>,
     nav: Nav,
     /// The month the mini calendar shows (any day in it); follows `nav` unless paged on its own.
     mini_month: NaiveDate,
@@ -85,14 +93,33 @@ fn refresh_mini(ui: &AppWindow, state: &State) {
 /// Fill the window from the store. UI thread only.
 fn refresh(ui: &AppWindow, state: &mut State) {
     let (first, ndays) = state.nav.range();
+    if let Ok(engine) = state.engine.try_borrow() {
+        if let Some(engine) = engine.as_ref() {
+            engine.request_range(first, first + Duration::days(ndays as i64));
+        }
+    }
     let today = Local::now().date_naive();
-    let (events, cals) = match (state.store.events(), state.store.calendars()) {
+    let (mut events, cals) = match (state.store.events(), state.store.calendars()) {
         (Ok(e), Ok(c)) => (e, c),
         (Err(e), _) | (_, Err(e)) => {
             log::error!("cannot read the store: {e:#}");
             (vec![], vec![])
         }
     };
+    {
+        let settings = state.settings.borrow();
+        events.retain(|e| !settings.is_hidden(e.event.calendar_id));
+        ui.set_calendars(model(
+            cals.iter()
+                .map(|c| CalendarRow {
+                    name: c.display_name().into(),
+                    color: color_of(week::parse_color(&c.color)),
+                    shown: !settings.is_hidden(c.id),
+                })
+                .collect(),
+        ));
+    }
+    state.calendar_ids = cals.iter().map(|c| c.id).collect();
     state.shown.clear();
     let shown = &mut state.shown;
     let mut index = |id: i64, occ: When| {
@@ -131,6 +158,8 @@ fn refresh(ui: &AppWindow, state: &mut State) {
                 color: color_of(c.color),
                 text_color: color_of(week::text_on(c.color)),
                 dirty: c.dirty,
+                error: c.error,
+                editable: c.editable,
             })
             .collect();
         ui.set_month_cells(model(cells));
@@ -163,6 +192,8 @@ fn refresh(ui: &AppWindow, state: &mut State) {
                 color: color_of(b.color),
                 text_color: color_of(week::text_on(b.color)),
                 dirty: b.dirty,
+                error: b.error,
+                editable: b.editable,
             })
             .collect();
         let allday: Vec<AllDayBox> = allday
@@ -175,6 +206,9 @@ fn refresh(ui: &AppWindow, state: &mut State) {
                 title: b.title.into(),
                 color: color_of(b.color),
                 text_color: color_of(week::text_on(b.color)),
+                dirty: b.dirty,
+                error: b.error,
+                editable: b.editable,
             })
             .collect();
         let now = Local::now().naive_local();
@@ -225,6 +259,7 @@ fn card(row: &StoredEvent, occ: &When, cals: &[Calendar]) -> Details {
         status: d.status.into(),
         status_is_error: d.status_is_error,
         can_edit: d.can_edit,
+        can_discard: d.can_discard,
         recurring: d.recurring,
         can_end_series_here: d.can_end_series_here,
         notify_label: d.notify_label.into(),
@@ -253,6 +288,35 @@ fn delete(store: &Store, id: i64, occ: &When, this_and_later: bool, notify: bool
         }
         None => store.delete_local_with(id, notify)?,
     }
+    Ok(())
+}
+
+const USAGE: &str = "\
+kcalendar                 open the window
+kcalendar --background    start hidden (reminders only), as at login
+kcalendar --probe         write kcalendar-probe.json in your home folder: the API's answers,
+                          anonymised, to diagnose a problem with your account
+kcalendar --forget-token  remove the saved API token
+kcalendar --version
+";
+
+/// `--probe`: the anonymised answers into ~/kcalendar-probe.json.
+fn probe(base: &str, secrets: &Secrets) -> Result<()> {
+    let Some(token) = secrets.token() else {
+        println!("No token saved yet: open kCalendar and connect your account first.");
+        return Ok(());
+    };
+    let api = InfomaniakApi::new(base, token);
+    let out = kcalendar_core::probe::collect(&api);
+    let home = directories::BaseDirs::new()
+        .map(|d| d.home_dir().to_path_buf())
+        .ok_or_else(|| anyhow::anyhow!("no home folder"))?;
+    let path = home.join("kcalendar-probe.json");
+    std::fs::write(&path, serde_json::to_string_pretty(&out)?)?;
+    println!(
+        "Wrote {} (titles, names, places and e-mail addresses are replaced by <redacted>).",
+        path.display()
+    );
     Ok(())
 }
 
@@ -301,9 +365,25 @@ fn main() -> Result<()> {
         env_logger::Env::default().default_filter_or("info,zbus=warn,tracing=warn"),
     )
     .init();
-    if std::env::args().any(|a| a == "--version") {
+    let has = |flag: &str| std::env::args().skip(1).any(|a| a == flag);
+    if has("--version") {
         println!("{APP_NAME} {VERSION}");
         return Ok(());
+    }
+    if has("--help") || has("-h") {
+        print!("{USAGE}");
+        return Ok(());
+    }
+    if has("--probe") || has("--forget-token") {
+        let paths = config::Paths::new()?;
+        let base = config::api_base();
+        let secrets = Secrets::for_api(&base, &paths.config, &paths.data);
+        if has("--forget-token") {
+            secrets.forget();
+            println!("The saved token is removed ({}).", secrets.place());
+            return Ok(());
+        }
+        return probe(&base, &secrets);
     }
 
     // started at login: no window until asked for one
@@ -317,9 +397,17 @@ fn main() -> Result<()> {
     let store = Arc::new(Store::open(&paths.database())?);
     log::info!("data in {}", paths.data.display());
 
+    let settings_file = Settings::file(&paths.config);
+    let settings = Rc::new(RefCell::new(Settings::load(&settings_file)));
+    let engine: Rc<RefCell<Option<SyncEngine>>> = Rc::new(RefCell::new(None));
+
     let ui = AppWindow::new()?;
     let state = Rc::new(RefCell::new(State {
         store: store.clone(),
+        engine: engine.clone(),
+        settings: settings.clone(),
+        settings_file: settings_file.clone(),
+        calendar_ids: Vec::new(),
         nav: Nav {
             view: View::Week,
             anchor: Local::now().date_naive(),
@@ -333,14 +421,14 @@ fn main() -> Result<()> {
     // The sync engine runs while there is a token; the account window can start, switch or stop it.
     let api_base = config::api_base();
     let secrets = Arc::new(Secrets::for_api(&api_base, &paths.config, &paths.data));
-    let engine: Rc<RefCell<Option<SyncEngine>>> = Rc::new(RefCell::new(None));
     let use_token: Rc<dyn Fn()> = {
-        let (weak, store, engine, secrets, base) = (
+        let (weak, store, engine, secrets, base, settings) = (
             ui.as_weak(),
             store.clone(),
             engine.clone(),
             secrets.clone(),
             api_base.clone(),
+            settings.clone(),
         );
         Rc::new(move || {
             let Some(ui) = weak.upgrade() else { return };
@@ -351,7 +439,11 @@ fn main() -> Result<()> {
                     let api = InfomaniakApi::new(base.as_str(), token);
                     match slot.as_ref() {
                         Some(running) => running.set_api(api),
-                        None => *slot = Some(start_sync(&ui, store.clone(), api)),
+                        None => {
+                            let started = start_sync(&ui, store.clone(), api);
+                            started.set_interval(sync_interval(&settings.borrow()));
+                            *slot = Some(started);
+                        }
                     }
                 }
                 None => {
@@ -396,6 +488,25 @@ fn main() -> Result<()> {
         move |v| {
             let mut s = state.borrow_mut();
             s.nav.view = View::from_index(v);
+            if let Some(ui) = weak.upgrade() {
+                refresh(&ui, &mut s);
+            }
+        }
+    });
+    ui.on_calendar_toggled({
+        let (weak, state) = (ui.as_weak(), state.clone());
+        move |i, shown| {
+            let mut s = state.borrow_mut();
+            let Some(&id) = s.calendar_ids.get(i as usize) else {
+                return;
+            };
+            {
+                let mut settings = s.settings.borrow_mut();
+                settings.set_hidden(id, !shown);
+                if let Err(e) = settings.save(&s.settings_file) {
+                    log::error!("cannot save the preferences: {e:#}");
+                }
+            }
             if let Some(ui) = weak.upgrade() {
                 refresh(&ui, &mut s);
             }
@@ -519,6 +630,22 @@ fn main() -> Result<()> {
             Ok(())
         })
     };
+    let on_delete: OnDelete = {
+        let (store, changed) = (store.clone(), changed.clone());
+        Rc::new(move |id, notify| {
+            store.delete_local_with(id, notify)?;
+            changed();
+            Ok(())
+        })
+    };
+    let hooks = {
+        let settings = settings.clone();
+        Rc::new(move || Hooks {
+            on_save: on_save.clone(),
+            on_delete: on_delete.clone(),
+            default_reminder: settings.borrow().default_reminder,
+        })
+    };
     // the address book and the account, for the editor's participants
     let people = {
         let store = store.clone();
@@ -540,15 +667,16 @@ fn main() -> Result<()> {
         })
     };
 
-    let create: Rc<dyn Fn(NaiveDateTime)> = {
-        let (weak, editors, on_save, writable, people) = (
+    // a new event from `start` to `end` (None: the default length); `meeting`: with a kMeet room
+    let create: Rc<dyn Fn(NaiveDateTime, Option<NaiveDateTime>, bool)> = {
+        let (weak, editors, hooks, writable, people) = (
             ui.as_weak(),
             editors.clone(),
-            on_save.clone(),
+            hooks.clone(),
             writable.clone(),
             people.clone(),
         );
-        Rc::new(move |start| {
+        Rc::new(move |start, end, meeting| {
             let cals = writable();
             let Some(cal) = cals.iter().find(|c| c.is_default).or(cals.first()) else {
                 if let Some(ui) = weak.upgrade() {
@@ -563,18 +691,18 @@ fn main() -> Result<()> {
                 orig: None,
                 occurrence: None,
             };
-            if let Err(e) = editors.open(
-                Form::new_at(start, cal.id),
-                target,
-                cals,
-                people(),
-                on_save.clone(),
-            ) {
+            let mut form = Form::new_at(start, cal.id);
+            if let Some(end) = end.filter(|e| *e > start) {
+                form.end_date = end.date();
+                form.end_time = editor::fmt_time(end.time());
+            }
+            form.kmeet = meeting;
+            if let Err(e) = editors.open(form, target, cals, people(), hooks()) {
                 log::error!("cannot open the editor: {e:#}");
             }
         })
     };
-    ui.on_new_event({
+    let new_event = |meeting: bool| {
         let (state, create) = (state.clone(), create.clone());
         move || {
             let nav = state.borrow().nav;
@@ -586,33 +714,35 @@ fn main() -> Result<()> {
                 }
                 _ => nav.range(),
             };
-            create(editor::new_event_start(
-                Local::now().naive_local(),
-                first,
-                n as i64,
-            ));
+            create(
+                editor::new_event_start(Local::now().naive_local(), first, n as i64),
+                None,
+                meeting,
+            );
         }
-    });
+    };
+    ui.on_new_event(new_event(false));
+    ui.on_new_meeting(new_event(true));
     ui.on_create_at({
         let (state, create) = (state.clone(), create.clone());
         move |day, hour| {
             let (first, _) = state.borrow().nav.range();
-            create(editor::slot_start(first, day as i64, hour));
+            create(editor::slot_start(first, day as i64, hour), None, false);
         }
     });
     ui.on_create_on_cell({
         let (state, create) = (state.clone(), create.clone());
         move |cell| {
             let (first, _) = state.borrow().nav.range();
-            create(editor::slot_start(first, cell as i64, 9.0));
+            create(editor::slot_start(first, cell as i64, 9.0), None, false);
         }
     });
 
     ui.on_edit_selected({
-        let (state, editors, on_save, writable, people) = (
+        let (state, editors, hooks, writable, people) = (
             state.clone(),
             editors.clone(),
-            on_save.clone(),
+            hooks.clone(),
             writable.clone(),
             people.clone(),
         );
@@ -634,15 +764,32 @@ fn main() -> Result<()> {
                 occurrence: row.event.is_recurring().then_some(occ),
                 orig: Some(row.event),
             };
-            if let Err(e) = editors.open(form, target, writable(), people(), on_save.clone()) {
+            if let Err(e) = editors.open(form, target, writable(), people(), hooks()) {
                 log::error!("cannot open the editor: {e:#}");
             }
         }
     });
 
-    ui.on_sync_now(move || {
-        if let Some(engine) = engine.borrow().as_ref() {
-            engine.request();
+    ui.on_discard_selected({
+        let (state, changed) = (state.clone(), changed.clone());
+        move || {
+            let Some((id, _)) = state.borrow_mut().selected.take() else {
+                return;
+            };
+            if let Err(e) = state.borrow().store.discard_local_change(id) {
+                log::error!("cannot discard the change of event {id}: {e:#}");
+                return;
+            }
+            changed();
+        }
+    });
+
+    ui.on_sync_now({
+        let engine = engine.clone();
+        move || {
+            if let Some(engine) = engine.borrow().as_ref() {
+                engine.request();
+            }
         }
     });
 
@@ -665,8 +812,8 @@ fn main() -> Result<()> {
     // reminders: a first look soon after the start, then every half minute
     let _ = store.prune_fired(Local::now().timestamp() - 14 * 24 * 3600);
     let check: Rc<dyn Fn()> = {
-        let (weak, store) = (ui.as_weak(), store.clone());
-        Rc::new(move || check_reminders(&store, &weak))
+        let (weak, store, settings) = (ui.as_weak(), store.clone(), settings.clone());
+        Rc::new(move || check_reminders(&store, &weak, settings.borrow().default_reminder))
     };
     slint::Timer::single_shot(std::time::Duration::from_secs(3), {
         let check = check.clone();
@@ -682,8 +829,37 @@ fn main() -> Result<()> {
     // Tray, later starts and closing the window. kCalendar runs on with its window closed (for
     // reminders) where it can be found again: a tray icon, or on Linux by starting it again.
     // `tray` lives until main returns: dropping it removes the icon.
-    let tray = tray::start(ui.as_weak(), tray_icon());
-    let keep_running = tray.is_some() || cfg!(all(unix, not(target_os = "macos")));
+    let tray = Rc::new(tray::start(ui.as_weak(), tray_icon()));
+    let can_keep_running = tray.is_some() || cfg!(all(unix, not(target_os = "macos")));
+    let prefs = preferences::Preferences::new(
+        settings.clone(),
+        settings_file,
+        can_keep_running,
+        {
+            let (engine, settings, tray) = (engine.clone(), settings.clone(), tray.clone());
+            Rc::new(move || {
+                if let Some(engine) = engine.borrow().as_ref() {
+                    engine.set_interval(sync_interval(&settings.borrow()));
+                }
+                if let Some(tray) = tray.as_ref() {
+                    tray.refresh();
+                }
+            })
+        },
+        {
+            let weak = ui.as_weak();
+            Rc::new(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_account();
+                }
+            })
+        },
+    );
+    ui.on_preferences(move || {
+        if let Err(e) = prefs.open() {
+            log::error!("cannot open the preferences: {e:#}");
+        }
+    });
     ui.on_tray_command({
         let weak = ui.as_weak();
         move |cmd| {
@@ -710,7 +886,7 @@ fn main() -> Result<()> {
         });
     }
     ui.window().on_close_requested(move || {
-        if !keep_running {
+        if !(can_keep_running && settings.borrow().keep_running) {
             let _ = slint::quit_event_loop();
         }
         slint::CloseRequestResponse::HideWindow
@@ -750,8 +926,13 @@ fn tray_icon() -> Option<tray::Icon> {
     ))
 }
 
-/// Shows the reminders that are due and not shown yet.
-fn check_reminders(store: &Store, ui: &slint::Weak<AppWindow>) {
+/// The background sync interval the preferences ask for.
+fn sync_interval(s: &Settings) -> std::time::Duration {
+    std::time::Duration::from_secs(60 * s.sync_minutes as u64)
+}
+
+/// Shows the reminders that are due and not shown yet. `default`: minutes for "Default".
+fn check_reminders(store: &Store, ui: &slint::Weak<AppWindow>, default: i32) {
     let events = match store.events() {
         Ok(e) => e,
         Err(e) => {
@@ -761,7 +942,9 @@ fn check_reminders(store: &Store, ui: &slint::Weak<AppWindow>) {
     };
     let now = chrono::Utc::now();
     // a database error counts as "shown": better a missed reminder than one every half minute
-    let due = reminders::due(&events, now, &Local, |k| store.was_fired(k).unwrap_or(true));
+    let due = reminders::due(&events, now, &Local, default, |k| {
+        store.was_fired(k).unwrap_or(true)
+    });
     for d in due {
         if let Err(e) = store.set_fired(&d.key, now.timestamp()) {
             log::error!("reminders: {e:#}");

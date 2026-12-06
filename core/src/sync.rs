@@ -6,10 +6,10 @@ use std::collections::HashSet;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use chrono::{DateTime, Local, NaiveDate};
+use chrono::{DateTime, Datelike, Local, Months, NaiveDate};
 use serde_json::Value;
 
 use crate::api::{ApiError, InfomaniakApi};
@@ -19,10 +19,16 @@ use crate::store::{Store, StoredEvent};
 
 /// The API refuses long ranges (31 days worked, 92 did not), so the window is fetched in chunks.
 pub const CHUNK_DAYS: i64 = 28;
-pub const PAST_DAYS: i64 = 56;
-pub const FUTURE_DAYS: i64 = 365;
-/// Background sync interval when nothing asks for one.
+/// The window always synced, around today: half a year back, a year and a half ahead (as the Python
+/// app). Months browsed to outside it are fetched too, from then on (`SyncEngine::request_range`).
+pub const PAST_DAYS: i64 = 180;
+pub const FUTURE_DAYS: i64 = 540;
+/// Background sync interval when nothing asks for one (the preferences can change it).
 pub const INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// While offline: try again this soon, so a sync follows shortly after the network comes back.
+pub const OFFLINE_RETRY: Duration = Duration::from_secs(30);
+/// Browsed ranges kept: the oldest is dropped beyond this.
+const MAX_EXTRA_RANGES: usize = 24;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SyncStatus {
@@ -68,6 +74,56 @@ enum Msg {
     Sync,
     /// A new token (or server): use this client from now on, and sync.
     SetApi(Box<InfomaniakApi>),
+    /// Background sync interval; does not sync by itself.
+    SetInterval(Duration),
+    /// Days shown outside the main window: fetch them too.
+    Range(NaiveDate, NaiveDate),
+    Quit,
+}
+
+/// The always-synced window around `today`: `[first, last)`.
+pub fn main_window(today: NaiveDate) -> (NaiveDate, NaiveDate) {
+    (
+        today - chrono::Duration::days(PAST_DAYS),
+        today + chrono::Duration::days(FUTURE_DAYS),
+    )
+}
+
+/// `[first, last)` widened to whole months.
+fn whole_months(first: NaiveDate, last: NaiveDate) -> (NaiveDate, NaiveDate) {
+    let start = first.with_day(1).unwrap_or(first);
+    let end_month = (last - chrono::Duration::days(1))
+        .with_day(1)
+        .unwrap_or(last);
+    (start, end_month + Months::new(1))
+}
+
+/// Adds a browsed range (whole months) unless the main window or an earlier one covers it. Returns
+/// whether something new is to be fetched.
+fn add_range(
+    extra: &mut Vec<(NaiveDate, NaiveDate)>,
+    today: NaiveDate,
+    first: NaiveDate,
+    last: NaiveDate,
+) -> bool {
+    let (a, b) = main_window(today);
+    if first >= a && last <= b {
+        return false;
+    }
+    let r = whole_months(first, last);
+    if extra.iter().any(|&(x, y)| x <= r.0 && r.1 <= y) {
+        return false;
+    }
+    extra.push(r);
+    if extra.len() > MAX_EXTRA_RANGES {
+        extra.remove(0);
+    }
+    true
+}
+
+/// What happens while waiting for the next round.
+enum Wake {
+    Sync,
     Quit,
 }
 
@@ -88,9 +144,11 @@ impl SyncEngine {
             .name("sync".into())
             .spawn(move || {
                 let mut api = api;
+                let mut interval = INTERVAL;
+                let mut extra: Vec<(NaiveDate, NaiveDate)> = Vec::new();
                 loop {
                     on_status(SyncStatus::Syncing);
-                    on_status(match run_once(&store, &api) {
+                    let status = match run_with(&store, &api, &extra) {
                         Ok(notes) => SyncStatus::Synced(Local::now(), notes),
                         Err(e) => match e.downcast_ref::<ApiError>() {
                             Some(ApiError::Network(m)) => SyncStatus::Offline(m.clone()),
@@ -100,19 +158,55 @@ impl SyncEngine {
                                 SyncStatus::Error(format!("{e:#}"))
                             }
                         },
-                    });
-                    let first = match rx.recv_timeout(INTERVAL) {
-                        Ok(m) => m,
-                        Err(RecvTimeoutError::Timeout) => Msg::Sync,
-                        Err(RecvTimeoutError::Disconnected) => return,
                     };
-                    // several requests while we were busy: one sync is enough
-                    for m in std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok()))
-                    {
+                    let offline = matches!(status, SyncStatus::Offline(_));
+                    on_status(status);
+                    let done = Instant::now();
+                    let wait = |interval: Duration| {
+                        if offline {
+                            interval.min(OFFLINE_RETRY)
+                        } else {
+                            interval
+                        }
+                    };
+                    // one message decides: sync now, quit, or keep waiting
+                    let mut handle = |m: Msg, interval: &mut Duration| -> Option<Wake> {
                         match m {
-                            Msg::Quit => return,
-                            Msg::SetApi(new) => api = *new,
-                            Msg::Sync => {}
+                            Msg::Quit => Some(Wake::Quit),
+                            Msg::SetApi(new) => {
+                                api = *new;
+                                Some(Wake::Sync)
+                            }
+                            Msg::SetInterval(d) => {
+                                *interval = d;
+                                None
+                            }
+                            Msg::Range(a, b) => {
+                                add_range(&mut extra, Local::now().date_naive(), a, b)
+                                    .then_some(Wake::Sync)
+                            }
+                            Msg::Sync => Some(Wake::Sync),
+                        }
+                    };
+                    let wake = loop {
+                        let left =
+                            (done + wait(interval)).saturating_duration_since(Instant::now());
+                        match rx.recv_timeout(left) {
+                            Ok(m) => match handle(m, &mut interval) {
+                                Some(w) => break w,
+                                None => continue,
+                            },
+                            Err(RecvTimeoutError::Timeout) => break Wake::Sync,
+                            Err(RecvTimeoutError::Disconnected) => break Wake::Quit,
+                        }
+                    };
+                    if let Wake::Quit = wake {
+                        return;
+                    }
+                    // several requests while we were busy: one sync is enough
+                    while let Ok(m) = rx.try_recv() {
+                        if let Some(Wake::Quit) = handle(m, &mut interval) {
+                            return;
                         }
                     }
                 }
@@ -134,6 +228,20 @@ impl SyncEngine {
     pub fn set_api(&self, api: InfomaniakApi) {
         let _ = self.tx.send(Msg::SetApi(Box::new(api)));
     }
+
+    /// The time between background syncs (from the preferences).
+    pub fn set_interval(&self, interval: Duration) {
+        let _ = self.tx.send(Msg::SetInterval(interval));
+    }
+
+    /// The UI shows `[first, last)`: when that is outside the main window, fetch those months too
+    /// (now, and at every sync from then on).
+    pub fn request_range(&self, first: NaiveDate, last: NaiveDate) {
+        let (a, b) = main_window(Local::now().date_naive());
+        if first < a || last > b {
+            let _ = self.tx.send(Msg::Range(first, last));
+        }
+    }
 }
 
 impl Drop for SyncEngine {
@@ -149,8 +257,17 @@ const CONTACTS_EVERY: i64 = 3600;
 
 /// One full round: push, then pull. Returns notes for the status line.
 pub fn run_once(store: &Store, api: &InfomaniakApi) -> Result<Vec<String>> {
+    run_with(store, api, &[])
+}
+
+/// [`run_once`], also pulling the `extra` ranges (browsed outside the main window).
+pub fn run_with(
+    store: &Store,
+    api: &InfomaniakApi,
+    extra: &[(NaiveDate, NaiveDate)],
+) -> Result<Vec<String>> {
     let mut notes = push(store, api)?;
-    notes.extend(pull(store, api)?);
+    notes.extend(pull(store, api, extra)?);
     Ok(notes)
 }
 
@@ -271,7 +388,11 @@ fn push_one(store: &Store, api: &InfomaniakApi, row: &StoredEvent) -> Result<Opt
 }
 
 /// The calendars that could not be read are returned by name.
-fn pull(store: &Store, api: &InfomaniakApi) -> Result<Vec<String>> {
+fn pull(
+    store: &Store,
+    api: &InfomaniakApi,
+    extra: &[(NaiveDate, NaiveDate)],
+) -> Result<Vec<String>> {
     let cals: Vec<_> = api
         .calendars()?
         .iter()
@@ -299,13 +420,12 @@ fn pull(store: &Store, api: &InfomaniakApi) -> Result<Vec<String>> {
         .unwrap_or_else(local_timezone);
     pull_contacts(store, api)?;
     log::debug!("profile time zone {tz}");
-    let today = Local::now().date_naive();
-    let first = today - chrono::Duration::days(PAST_DAYS);
-    let last = today + chrono::Duration::days(FUTURE_DAYS);
+    let mut windows = vec![main_window(Local::now().date_naive())];
+    windows.extend(extra.iter().copied());
 
     let mut unreadable = Vec::new();
     for cal in &cals {
-        match pull_calendar(store, api, cal, first, last) {
+        match pull_calendar(store, api, cal, &windows) {
             // Some read-only calendars cannot be listed at all (the suggested public-holiday one
             // answers HTTP 500 for any range): skip them, so the other calendars still sync.
             Err(e) if cal.read_only && !is_auth(&e) => {
@@ -354,15 +474,57 @@ fn is_auth(e: &anyhow::Error) -> bool {
     matches!(e.downcast_ref::<ApiError>(), Some(ApiError::Auth))
 }
 
-/// One calendar's events in `[first, last)`, and the ones gone from the server.
+/// One calendar's events in the `windows` (each `[first, last)`), and the ones gone from the server.
 fn pull_calendar(
+    store: &Store,
+    api: &InfomaniakApi,
+    cal: &crate::model::Calendar,
+    windows: &[(NaiveDate, NaiveDate)],
+) -> Result<()> {
+    let mut seen: HashSet<i64> = HashSet::new();
+    for &(first, last) in windows {
+        pull_window(store, api, cal, first, last, &mut seen)?;
+    }
+    let inside = |d: NaiveDate| windows.iter().any(|&(a, b)| d >= a && d < b);
+    // gone from the server: clean rows inside a window that the server no longer lists
+    for row in store.synced_events(cal.id)? {
+        let sid = row.event.server_id.unwrap_or_default();
+        if row.dirty || seen.contains(&sid) {
+            continue;
+        }
+        if !row.event.is_recurring() {
+            if inside(start_date(&row.event)) {
+                store.forget(row.local_id)?;
+            }
+            continue;
+        }
+        // A series can start long before the window. Unlisted while it still has occurrences in
+        // the window: deleted, or changed elsewhere (e.g. ended earlier). Ask to tell which.
+        let (first, last) = windows[0];
+        if recur::occurrences(&row.event, first, last, &Local).is_empty() {
+            continue;
+        }
+        match api.event(sid) {
+            Err(ApiError::NotFound) => store.forget(row.local_id)?,
+            Ok(full) => match Event::from_api(&full) {
+                Ok(ev) => store.apply_server(&ev, &full)?,
+                Err(e) => log::warn!("skipping event {sid}: {e:#}"),
+            },
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+/// The events listed in `[first, last)`, fetched in chunks; their ids go into `seen`.
+fn pull_window(
     store: &Store,
     api: &InfomaniakApi,
     cal: &crate::model::Calendar,
     first: NaiveDate,
     last: NaiveDate,
+    seen: &mut HashSet<i64>,
 ) -> Result<()> {
-    let mut seen: HashSet<i64> = HashSet::new();
     let mut from = first;
     while from < last {
         let to = (from + chrono::Duration::days(CHUNK_DAYS)).min(last);
@@ -397,33 +559,6 @@ fn pull_calendar(
             }
         }
         from = to;
-    }
-    // gone from the server: clean rows inside the window that the server no longer lists
-    for row in store.synced_events(cal.id)? {
-        let sid = row.event.server_id.unwrap_or_default();
-        if row.dirty || seen.contains(&sid) {
-            continue;
-        }
-        if !row.event.is_recurring() {
-            let d = start_date(&row.event);
-            if d >= first && d < last {
-                store.forget(row.local_id)?;
-            }
-            continue;
-        }
-        // A series can start long before the window. Unlisted while it still has occurrences in
-        // the window: deleted, or changed elsewhere (e.g. ended earlier). Ask to tell which.
-        if recur::occurrences(&row.event, first, last, &Local).is_empty() {
-            continue;
-        }
-        match api.event(sid) {
-            Err(ApiError::NotFound) => store.forget(row.local_id)?,
-            Ok(full) => match Event::from_api(&full) {
-                Ok(ev) => store.apply_server(&ev, &full)?,
-                Err(e) => log::warn!("skipping event {sid}: {e:#}"),
-            },
-            Err(e) => return Err(e.into()),
-        }
     }
     Ok(())
 }
@@ -460,6 +595,38 @@ mod tests {
         let m = merge(&local, &base, &fresh);
         assert_eq!(m.title, "Dentist (moved)");
         assert_eq!(m.location, "Room 2");
+    }
+
+    #[test]
+    fn browsed_ranges_are_whole_months_outside_the_main_window() {
+        let d = |y, m, day| NaiveDate::from_ymd_opt(y, m, day).unwrap();
+        let today = d(2026, 12, 6);
+        let mut extra = vec![];
+        // inside the main window: nothing to add
+        assert!(!add_range(
+            &mut extra,
+            today,
+            d(2026, 12, 7),
+            d(2026, 12, 14)
+        ));
+        // two years ahead: that month
+        assert!(add_range(
+            &mut extra,
+            today,
+            d(2028, 12, 4),
+            d(2028, 12, 11)
+        ));
+        assert_eq!(extra, [(d(2028, 12, 1), d(2029, 1, 1))]);
+        // a week inside it: already there
+        assert!(!add_range(
+            &mut extra,
+            today,
+            d(2028, 12, 18),
+            d(2028, 12, 25)
+        ));
+        // a month view across two months
+        assert!(add_range(&mut extra, today, d(2023, 1, 30), d(2023, 3, 13)));
+        assert_eq!(extra[1], (d(2023, 1, 1), d(2023, 4, 1)));
     }
 
     #[test]

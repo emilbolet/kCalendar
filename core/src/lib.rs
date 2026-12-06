@@ -5,9 +5,11 @@
 pub mod api;
 pub mod config;
 pub mod model;
+pub mod probe;
 pub mod recur;
 pub mod reminders;
 pub mod secrets;
+pub mod settings;
 pub mod store;
 pub mod sync;
 

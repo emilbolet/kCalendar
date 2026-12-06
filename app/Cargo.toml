@@ -17,6 +17,7 @@ chrono-tz.workspace = true
 slint.workspace = true
 open.workspace = true
 directories.workspace = true
+serde_json.workspace = true
 notify-rust.workspace = true
 interprocess.workspace = true
 

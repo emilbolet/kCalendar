@@ -1,5 +1,6 @@
 //! Which reminders are due. Reminders live on this computer only (`Event::reminder_minutes`):
-//! `None` = the default (timed events: `DEFAULT_MINUTES` before; all-day events: none),
+//! `None` = the default (timed events: the default from the preferences, `DEFAULT_MINUTES` unless
+//! changed; all-day events: none),
 //! `Some(-1)` = no reminder, `Some(m)` = m minutes before the start (all-day: before 00:00).
 //!
 //! The app asks every half minute; a reminder is shown from its time until a little after the start
@@ -17,9 +18,9 @@ pub const NO_REMINDER: i32 = -1;
 const LATE_TIMED: i64 = 5;
 const LATE_ALL_DAY: i64 = 12 * 60;
 
-/// The editor's choices: value and label. `None` is the default.
+/// The editor's choices: value and label. `None` is the default (see [`default_label`]).
 pub const CHOICES: [(Option<i32>, &str); 10] = [
-    (None, "Default (10 minutes before)"),
+    (None, "Default"),
     (Some(NO_REMINDER), "No reminder"),
     (Some(0), "At the start"),
     (Some(5), "5 minutes before"),
@@ -31,7 +32,21 @@ pub const CHOICES: [(Option<i32>, &str); 10] = [
     (Some(1440), "1 day before"),
 ];
 
-/// Label for a value not in `CHOICES` (set by an older version, say).
+/// The choices for the preferences' default: `CHOICES` without "Default".
+pub fn default_choices() -> impl Iterator<Item = (i32, &'static str)> {
+    CHOICES.iter().filter_map(|&(v, l)| v.map(|v| (v, l)))
+}
+
+/// "Default (10 minutes before)", "Default (none)", for a timed event with the default `default`.
+pub fn default_label(default: i32) -> String {
+    if default < 0 {
+        "Default (none)".into()
+    } else {
+        format!("Default ({})", label(Some(default)))
+    }
+}
+
+/// Label for a value, also one not in `CHOICES` (set by an older version, say).
 pub fn label(minutes: Option<i32>) -> String {
     match CHOICES.iter().find(|(v, _)| *v == minutes) {
         Some((_, l)) => l.to_string(),
@@ -52,11 +67,13 @@ pub struct Due {
     pub day: NaiveDate,
 }
 
-/// Reminders due at `now`, in the local zone `zone`, that `fired` does not know yet.
+/// Reminders due at `now`, in the local zone `zone`, that `fired` does not know yet. `default` is
+/// the minutes for timed events with the default reminder (`NO_REMINDER` for none).
 pub fn due<Z: TimeZone>(
     events: &[StoredEvent],
     now: DateTime<Utc>,
     zone: &Z,
+    default: i32,
     fired: impl Fn(&str) -> bool,
 ) -> Vec<Due> {
     let today = now.with_timezone(zone).date_naive();
@@ -70,7 +87,7 @@ pub fn due<Z: TimeZone>(
             let minutes = match ev.reminder_minutes {
                 Some(m) => m,
                 None if all_day => NO_REMINDER,
-                None => DEFAULT_MINUTES,
+                None => default,
             };
             if minutes < 0 {
                 continue;
@@ -181,7 +198,7 @@ mod tests {
     }
 
     fn keys(evs: &[StoredEvent], now: DateTime<Utc>) -> Vec<i64> {
-        due(evs, now, &Copenhagen, |_| false)
+        due(evs, now, &Copenhagen, DEFAULT_MINUTES, |_| false)
             .iter()
             .map(|d| d.local_id)
             .collect()
@@ -191,13 +208,13 @@ mod tests {
     fn default_ten_minutes_before_timed_events() {
         let evs = [row(1, timed(7, 10), None)];
         assert!(keys(&evs, at(7, 9, 49)).is_empty());
-        let d = due(&evs, at(7, 9, 50), &Copenhagen, |_| false);
+        let d = due(&evs, at(7, 9, 50), &Copenhagen, DEFAULT_MINUTES, |_| false);
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].body, "10:00–11:00 · in 10 min\nRoom 2");
         assert_eq!(d[0].day, NaiveDate::from_ymd_opt(2026, 12, 7).unwrap());
         // still shown just after the start (woke from sleep), not later
         assert_eq!(
-            due(&evs, at(7, 10, 3), &Copenhagen, |_| false)[0].body,
+            due(&evs, at(7, 10, 3), &Copenhagen, DEFAULT_MINUTES, |_| false)[0].body,
             "10:00–11:00 · now\nRoom 2"
         );
         assert!(keys(&evs, at(7, 10, 6)).is_empty());
@@ -210,10 +227,12 @@ mod tests {
             row(2, timed(7, 10), Some(NO_REMINDER)),
         ];
         assert_eq!(keys(&evs, at(7, 9, 0)), [1]);
-        let d = due(&evs, at(7, 9, 0), &Copenhagen, |_| false);
+        let d = due(&evs, at(7, 9, 0), &Copenhagen, DEFAULT_MINUTES, |_| false);
         assert_eq!(d[0].body, "10:00–11:00 · in 1 h\nRoom 2");
         let key = d[0].key.clone();
-        assert!(due(&evs, at(7, 9, 1), &Copenhagen, |k| k == key).is_empty());
+        assert!(due(&evs, at(7, 9, 1), &Copenhagen, DEFAULT_MINUTES, |k| k
+            == key)
+        .is_empty());
     }
 
     #[test]
@@ -235,8 +254,14 @@ mod tests {
     fn every_occurrence_of_a_series() {
         let mut r = row(1, timed(1, 10), None);
         r.event.rrule = Some("FREQ=DAILY".into());
-        let a = due(&[r.clone()], at(7, 9, 55), &Copenhagen, |_| false);
-        let b = due(&[r], at(8, 9, 55), &Copenhagen, |_| false);
+        let a = due(
+            &[r.clone()],
+            at(7, 9, 55),
+            &Copenhagen,
+            DEFAULT_MINUTES,
+            |_| false,
+        );
+        let b = due(&[r], at(8, 9, 55), &Copenhagen, DEFAULT_MINUTES, |_| false);
         assert_eq!((a.len(), b.len()), (1, 1));
         assert_ne!(a[0].key, b[0].key);
     }
@@ -245,5 +270,20 @@ mod tests {
     fn labels() {
         assert_eq!(label(Some(15)), "15 minutes before");
         assert_eq!(label(Some(45)), "45 minutes before");
+        assert_eq!(default_label(30), "Default (30 minutes before)");
+        assert_eq!(default_label(NO_REMINDER), "Default (none)");
+        assert_eq!(default_choices().count(), CHOICES.len() - 1);
+    }
+
+    #[test]
+    fn the_default_comes_from_the_preferences() {
+        let evs = [row(1, timed(7, 10), None)];
+        let at_930 = |default| due(&evs, at(7, 9, 30), &Copenhagen, default, |_| false).len();
+        assert_eq!(at_930(30), 1);
+        assert_eq!(at_930(DEFAULT_MINUTES), 0);
+        assert_eq!(
+            due(&evs, at(7, 10, 0), &Copenhagen, NO_REMINDER, |_| false).len(),
+            0
+        );
     }
 }

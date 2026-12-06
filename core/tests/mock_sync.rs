@@ -8,7 +8,7 @@ use chrono::{Duration, Utc};
 use kcalendar_core::api::InfomaniakApi;
 use kcalendar_core::model::{build_attendees, Event, KmeetOptions, When};
 use kcalendar_core::store::{PushRequest, Store};
-use kcalendar_core::sync::run_once;
+use kcalendar_core::sync::{run_once, run_with};
 
 struct Mock {
     child: Child,
@@ -338,4 +338,89 @@ fn delete_tells_participants_only_when_asked() {
     };
     assert_eq!(deleted(sids[0]), true);
     assert_eq!(deleted(sids[1]), false);
+}
+
+/// Events far outside the main window come when their months are browsed to, and go when deleted
+/// on the server while those months are synced.
+#[test]
+fn browsed_months_outside_the_window_are_synced() {
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let maker = Store::open_in_memory().unwrap();
+    run_once(&maker, &api).unwrap();
+    let start = Utc::now() + Duration::days(3 * 365);
+    let far = Event {
+        server_id: None,
+        calendar_id: 101,
+        title: "Far away".into(),
+        description: String::new(),
+        location: String::new(),
+        when: When::Timed {
+            start,
+            end: start + Duration::hours(1),
+            tz: "Europe/Copenhagen".into(),
+        },
+        rrule: None,
+        meet_url: None,
+        attendees: vec![],
+        reminder_minutes: None,
+    };
+    let id = maker.save_local(None, &far).unwrap();
+    run_once(&maker, &api).unwrap();
+    assert!(!maker.event(id).unwrap().unwrap().dirty);
+
+    let store = Store::open_in_memory().unwrap();
+    let has = |s: &Store| {
+        s.events()
+            .unwrap()
+            .iter()
+            .any(|e| e.event.title == "Far away")
+    };
+    run_once(&store, &api).unwrap();
+    assert!(!has(&store), "outside the main window");
+    let day = start.date_naive();
+    let shown = [(day - Duration::days(3), day + Duration::days(4))];
+    run_with(&store, &api, &shown).unwrap();
+    assert!(has(&store), "fetched once browsed to");
+
+    maker.delete_local(id).unwrap();
+    run_once(&maker, &api).unwrap();
+    run_with(&store, &api, &shown).unwrap();
+    assert!(!has(&store), "deleted on the server");
+}
+
+/// `--probe`: the answers come back with nothing personal in them.
+#[test]
+fn probe_is_anonymised() {
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let out = kcalendar_core::probe::collect(&api);
+    let text = out.to_string();
+    assert!(
+        out["calendars"].as_array().is_some_and(|c| c.len() == 3),
+        "{text}"
+    );
+    assert_eq!(out["profile_timezone_name"], "Europe/Copenhagen");
+    assert!(
+        out["events"]["calendars"][1]["events_count"]
+            .as_u64()
+            .unwrap()
+            > 0,
+        "{text}"
+    );
+    for personal in [
+        "Dentist",
+        "Anna",
+        "example.com",
+        "Nørrebrogade",
+        "kmeet.infomaniak.com/",
+    ] {
+        assert!(!text.contains(personal), "{personal} in {text}");
+    }
 }

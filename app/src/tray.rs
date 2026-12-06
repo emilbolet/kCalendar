@@ -21,7 +21,16 @@ pub enum Command {
 /// Keeps the tray alive; dropping it removes the icon.
 pub struct Tray {
     #[cfg(all(unix, not(target_os = "macos")))]
-    _handle: ksni::blocking::Handle<linux::CalTray>,
+    handle: ksni::blocking::Handle<linux::CalTray>,
+}
+
+impl Tray {
+    /// Start at login was switched elsewhere (Preferences): show it in the menu.
+    pub fn refresh(&self) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.handle
+            .update(|t| t.autostart = crate::autostart::is_enabled());
+    }
 }
 
 /// Starts the tray icon. `None` when there is no tray to show it in.
@@ -77,7 +86,7 @@ fn platform_start(ui: slint::Weak<AppWindow>, icon: Option<Icon>) -> Option<Tray
         autostart: crate::autostart::is_enabled(),
     };
     match tray.spawn() {
-        Ok(handle) => Some(Tray { _handle: handle }),
+        Ok(handle) => Some(Tray { handle }),
         Err(e) => {
             log::info!("no tray icon: {e}");
             None

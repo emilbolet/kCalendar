@@ -97,6 +97,13 @@ export component EditorWindow inherits Window {
     min-height: 420px;
 
     in property <bool> is-new;
+    // Delete (stored events only): asks first, with "Tell the participants" when there are some
+    in property <bool> recurring;
+    in property <string> notify-label;
+    property <bool> confirm-delete;
+    property <bool> tell: true;
+    // tell the participants
+    callback delete(bool);
     in property <[string]> calendars;
     in property <[color]> calendar-colors;
     in-out property <int> calendar-index;
@@ -478,10 +485,47 @@ export component EditorWindow inherits Window {
                 wrap: word-wrap;
             }
 
-            HorizontalLayout {
+            if root.confirm-delete: VerticalLayout {
                 spacing: 8px;
-                alignment: end;
+                Text {
+                    text: root.recurring
+                        ? "Delete “" + (root.title-text == "" ? "New event" : root.title-text) + "” and all its occurrences?"
+                        : "Delete “" + (root.title-text == "" ? "New event" : root.title-text) + "”?";
+                    color: Palette.foreground;
+                    font-size: 13px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                if root.notify-label != "": CheckBox {
+                    text: root.notify-label;
+                    checked <=> root.tell;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    Button {
+                        text: "Keep it";
+                        clicked => { root.confirm-delete = false; }
+                    }
+                    Button {
+                        text: root.recurring ? "Delete all" : "Delete";
+                        primary: true;
+                        clicked => { root.delete(root.notify-label != "" && root.tell); }
+                    }
+                }
+            }
+
+            if !root.confirm-delete: HorizontalLayout {
+                spacing: 8px;
                 vertical-stretch: 0;
+                if !root.is-new: Button {
+                    text: "Delete";
+                    clicked => {
+                        root.tell = true;
+                        root.confirm-delete = true;
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
                 Button {
                     text: "Cancel";
                     clicked => { root.cancel(); }

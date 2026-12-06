@@ -29,6 +29,8 @@ pub struct Details {
     pub status: String,
     pub status_is_error: bool,
     pub can_edit: bool,
+    /// The last change was refused: offer to throw it away.
+    pub can_discard: bool,
     pub recurring: bool,
     /// "This and all later ones" makes sense: the occurrence is not the first of the series.
     pub can_end_series_here: bool,
@@ -119,6 +121,7 @@ where
         status,
         status_is_error,
         can_edit: cal.is_some_and(|c| !c.read_only),
+        can_discard: row.error.is_some(),
         recurring: ev.is_recurring(),
         can_end_series_here: ev.is_recurring() && starts_later(occurrence, &ev.when),
         notify_label: notify_label(&ev.attendees),
@@ -393,11 +396,12 @@ mod tests {
         let mut r = row(None);
         r.dirty = true;
         let d = details_in(&r, &r.event.when, &cal(true), (0, 0, 0), &cet());
-        assert!(!d.can_edit);
+        assert!(!d.can_edit && !d.can_discard);
         assert_eq!(d.status, "Saved on this computer – waiting to sync");
         r.error = Some("400 bad date".into());
         let d = details_in(&r, &r.event.when, &cal(true), (0, 0, 0), &cet());
         assert!(d.status_is_error && d.status.contains("400 bad date"));
+        assert!(d.can_discard, "a refused change can be thrown away");
     }
 
     #[test]

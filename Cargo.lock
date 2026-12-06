@@ -2742,6 +2742,7 @@ dependencies = [
  "log",
  "notify-rust",
  "open",
+ "serde_json",
  "slint",
  "slint-build",
 ]

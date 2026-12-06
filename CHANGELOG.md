@@ -46,3 +46,16 @@
   all-day bars and timed events as dot, time and title, "+n more" when a day is full; a day number
   opens that day. Mini calendar sidebar with week numbers (hidden in narrow windows); the editor's
   date fields use the same calendar, with weeks from Monday.
+- Preferences (link in the status line, Ctrl+,): the default reminder, how often to sync, keep
+  running when closed, start at login. Saved at once in `settings.json` in the config folder.
+- Show or hide calendars with the tick boxes under the mini calendar (they keep syncing).
+- A change Infomaniak refuses is outlined in red; its card says why and has "Discard my change",
+  which goes back to the server's copy (a new event that never reached the server is removed).
+- Delete in the editor, with the same "tell the participants" question as the card.
+- Meeting button and Ctrl+M: a new event with a kMeet room ticked. Ctrl+N new event, Ctrl+R sync.
+- The sync covers half a year back and a year and a half ahead (it was 8 weeks and a year), plus
+  any months browsed to outside that. While offline it tries again every 30 seconds, so it syncs
+  soon after the network comes back.
+- `kcalendar --probe` writes `~/kcalendar-probe.json`, the API's answers with titles, names, places
+  and e-mail addresses removed, to diagnose a problem with a real account. `--forget-token` removes
+  the saved token; `--help` lists the options.
