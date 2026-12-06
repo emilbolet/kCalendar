@@ -1,0 +1,37 @@
+[package]
+name = "kcalendar-core"
+description = "kCalendar without a UI: Infomaniak API client, local store, sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+directories.workspace = true
+iana-time-zone.workspace = true
+rusqlite.workspace = true
+ureq.workspace = true
+rrule.workspace = true
+getrandom.workspace = true
+
+# The token store. Linux: the Secret Service directly, to share the Python app's libsecret entry
+# (keyring-rs only finds items it wrote itself). macOS / Windows: keyring-rs, same service and account.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+secret-service.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { workspace = true, features = ["apple-native"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { workspace = true, features = ["windows-native"] }
+
+[dev-dependencies]
+tempfile.workspace = true

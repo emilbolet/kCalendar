@@ -1,0 +1,589 @@
+//! Calendars and events, and their conversion from and to the Infomaniak JSON.
+//!
+//! Dates: timed events keep UTC instants plus the IANA zone they were made in. All-day events are plain
+//! dates with an exclusive end. The API wants wall-clock strings `"Y-m-d H:i:s"` with
+//! `timezone_start`/`timezone_end` (not UTC, not ISO) and answers with ISO 8601 plus offset.
+
+use anyhow::{anyhow, bail, Context, Result};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono_tz::Tz;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+
+pub const WALL_CLOCK: &str = "%Y-%m-%d %H:%M:%S";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Calendar {
+    pub id: i64,
+    pub name: String,
+    /// `#rrggbb`
+    pub color: String,
+    pub is_default: bool,
+    /// Shared or suggested calendars (`permission: "read"`): never push to them.
+    pub read_only: bool,
+}
+
+impl Calendar {
+    /// The name to show. Suggested public-holiday calendars are named like
+    /// `PUBLIC_HOLIDAYS | suggested-locations-CH`: shown as "Public holidays (CH)".
+    pub fn display_name(&self) -> String {
+        match self.name.strip_prefix("PUBLIC_HOLIDAYS") {
+            Some(rest) => match rest.rsplit_once('-').map(|(_, c)| c.trim()) {
+                Some(c) if !c.is_empty() && c.len() <= 3 => format!("Public holidays ({c})"),
+                _ => "Public holidays".to_string(),
+            },
+            None => self.name.clone(),
+        }
+    }
+
+    pub fn from_api(v: &Value) -> Result<Self> {
+        let id = v["id"]
+            .as_i64()
+            .ok_or_else(|| anyhow!("calendar without id"))?;
+        let mut color = v["color"].as_str().unwrap_or("#3584e4").to_string();
+        if !color.starts_with('#') {
+            color.insert(0, '#');
+        }
+        Ok(Self {
+            id,
+            name: v["name"].as_str().unwrap_or("Calendar").to_string(),
+            color,
+            is_default: v["default"].as_bool().unwrap_or(false),
+            read_only: matches!(v["permission"].as_str(), Some(p) if p != "owner" && p != "write"),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum When {
+    Timed {
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+        tz: String,
+    },
+    /// `end` is exclusive: a one-day event on the 4th ends on the 5th.
+    AllDay { start: NaiveDate, end: NaiveDate },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Attendee {
+    pub address: String,
+    pub name: Option<String>,
+    /// `ACCEPTED`, `DECLINED`, `TENTATIVE`, `NEEDS-ACTION`
+    pub state: String,
+    pub organizer: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    /// `None` until the event exists on the server.
+    pub server_id: Option<i64>,
+    pub calendar_id: i64,
+    pub title: String,
+    pub description: String,
+    pub location: String,
+    pub when: When,
+    /// RFC 5545 rule without the `RRULE:` prefix.
+    pub rrule: Option<String>,
+    pub meet_url: Option<String>,
+    pub attendees: Vec<Attendee>,
+    /// Local only: never sent to the server.
+    pub reminder_minutes: Option<i32>,
+}
+
+/// The zone this computer is in, as an IANA name (`Europe/Copenhagen`), `UTC` if unknown.
+pub fn local_timezone() -> String {
+    iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string())
+}
+
+fn parse_tz(name: &str) -> Result<Tz> {
+    name.parse::<Tz>()
+        .map_err(|e| anyhow!("unknown time zone {name:?}: {e}"))
+}
+
+/// A date-time from the API: ISO 8601 with offset (what it answers), or a `Y-m-d H:i:s` wall clock in
+/// `tz` (what it accepts). Returns the instant and the wall clock as written.
+pub fn parse_api_datetime(s: &str, tz: &str) -> Result<(DateTime<Utc>, NaiveDateTime)> {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Ok((dt.with_timezone(&Utc), dt.naive_local()));
+    }
+    let wall = NaiveDateTime::parse_from_str(s, WALL_CLOCK)
+        .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"))
+        .with_context(|| format!("bad date {s:?}"))?;
+    let zone = parse_tz(tz)?;
+    let local = zone
+        .from_local_datetime(&wall)
+        .earliest()
+        .ok_or_else(|| anyhow!("{s} does not exist in {tz}"))?;
+    Ok((local.with_timezone(&Utc), wall))
+}
+
+/// Wall clock of `t` in zone `tz`, as the API wants it.
+pub fn wall_clock(t: &DateTime<Utc>, tz: &str) -> Result<String> {
+    Ok(t.with_timezone(&parse_tz(tz)?)
+        .format(WALL_CLOCK)
+        .to_string())
+}
+
+fn str_field(v: &Value, key: &str) -> String {
+    v[key].as_str().unwrap_or_default().to_string()
+}
+
+fn opt_str(v: &Value, key: &str) -> Option<String> {
+    v[key]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+impl Event {
+    pub fn is_recurring(&self) -> bool {
+        self.rrule.is_some()
+    }
+
+    pub fn from_api(v: &Value) -> Result<Self> {
+        let calendar_id = v["calendar_id"]
+            .as_i64()
+            .ok_or_else(|| anyhow!("event without calendar_id"))?;
+        let tz_start = opt_str(v, "timezone_start")
+            .or_else(|| opt_str(v, "timezone"))
+            .unwrap_or_else(|| "UTC".to_string());
+        let tz_end = opt_str(v, "timezone_end").unwrap_or_else(|| tz_start.clone());
+        let (start, start_wall) =
+            parse_api_datetime(v["start"].as_str().unwrap_or_default(), &tz_start)?;
+        let (end, end_wall) = parse_api_datetime(v["end"].as_str().unwrap_or_default(), &tz_end)?;
+        let when = if v["fullday"].as_bool().unwrap_or(false) {
+            let s = start_wall.date();
+            let e = end_wall.date().max(s.succ_opt().unwrap_or(s));
+            When::AllDay { start: s, end: e }
+        } else {
+            if end < start {
+                bail!("event ends before it starts");
+            }
+            When::Timed {
+                start,
+                end,
+                tz: tz_start,
+            }
+        };
+        let attendees = v["attendees"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| {
+                        Some(Attendee {
+                            address: x["address"].as_str()?.to_string(),
+                            name: opt_str(x, "name"),
+                            state: x["state"].as_str().unwrap_or("NEEDS-ACTION").to_string(),
+                            organizer: x["organizer"].as_bool().unwrap_or(false),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Self {
+            server_id: v["id"].as_i64(),
+            calendar_id,
+            title: str_field(v, "title"),
+            description: str_field(v, "description"),
+            location: str_field(v, "location"),
+            when,
+            rrule: opt_str(v, "rrule").map(|r| r.trim_start_matches("RRULE:").to_string()),
+            meet_url: opt_str(v, "meet_room_url"),
+            attendees,
+            reminder_minutes: None,
+        })
+    }
+
+    /// Body for POST/PUT. Starts from `base` (the fresh server copy) so fields we do not model
+    /// (alarms, attachments, colour, bookable_resource_id, ...) are kept.
+    pub fn to_api(&self, base: Option<&Value>) -> Result<Value> {
+        let mut o: Map<String, Value> =
+            base.and_then(Value::as_object).cloned().unwrap_or_default();
+        let (start, end, tz, fullday) = match &self.when {
+            When::Timed { start, end, tz } => (
+                wall_clock(start, tz)?,
+                wall_clock(end, tz)?,
+                tz.clone(),
+                false,
+            ),
+            When::AllDay { start, end } => (
+                format!("{} 00:00:00", start.format("%Y-%m-%d")),
+                format!("{} 00:00:00", end.format("%Y-%m-%d")),
+                o.get("timezone_start")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(local_timezone),
+                true,
+            ),
+        };
+        o.insert("calendar_id".into(), json!(self.calendar_id));
+        o.insert("title".into(), json!(self.title));
+        o.insert("description".into(), json!(self.description));
+        o.insert("location".into(), json!(self.location));
+        o.insert("start".into(), json!(start));
+        o.insert("end".into(), json!(end));
+        o.insert("timezone_start".into(), json!(tz));
+        o.insert("timezone_end".into(), json!(tz));
+        o.insert("fullday".into(), json!(fullday));
+        o.insert(
+            "rrule".into(),
+            json!(self.rrule.clone().unwrap_or_default()),
+        );
+        o.insert(
+            "meet_room_url".into(),
+            json!(self.meet_url.clone().unwrap_or_default()),
+        );
+        o.entry("freebusy").or_insert(json!("busy"));
+        o.entry("type").or_insert(json!("event"));
+        // an attendee the server has already keeps its other keys (contactId, ...)
+        let known: Vec<Value> = o
+            .get("attendees")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let attendees: Vec<Value> = self
+            .attendees
+            .iter()
+            .map(|a| {
+                let mut obj = known
+                    .iter()
+                    .find(|k| {
+                        k["address"]
+                            .as_str()
+                            .is_some_and(|x| x.eq_ignore_ascii_case(&a.address))
+                    })
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                obj.insert("className".into(), json!("Attendee"));
+                obj.insert("address".into(), json!(a.address));
+                obj.insert("name".into(), json!(a.name));
+                obj.insert("state".into(), json!(a.state));
+                obj.insert("organizer".into(), json!(a.organizer));
+                Value::Object(obj)
+            })
+            .collect();
+        o.insert("attendees".into(), Value::Array(attendees));
+        if let Some(id) = self.server_id {
+            o.insert("id".into(), json!(id));
+            o.insert("parent_updated".into(), json!(false));
+            o.insert("imip_request".into(), json!(false));
+        }
+        Ok(Value::Object(o))
+    }
+}
+
+/// A contact from the address book, for participant suggestions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Contact {
+    pub id: i64,
+    pub name: String,
+    pub emails: Vec<String>,
+}
+
+impl Contact {
+    /// `{id, name, emails[]}`; e-mails may also come as objects with `address`/`email`/`value`.
+    pub fn from_api(v: &Value) -> Option<Contact> {
+        let emails: Vec<String> = v["emails"]
+            .as_array()?
+            .iter()
+            .filter_map(|e| {
+                e.as_str()
+                    .or_else(|| {
+                        ["address", "email", "value"]
+                            .iter()
+                            .find_map(|k| e[*k].as_str())
+                    })
+                    .map(|s| s.trim().to_string())
+            })
+            .filter(|e| e.contains('@'))
+            .collect();
+        if emails.is_empty() {
+            return None;
+        }
+        Some(Contact {
+            id: v["id"].as_i64()?,
+            name: v["name"].as_str().unwrap_or("").trim().to_string(),
+            emails,
+        })
+    }
+}
+
+/// The account's own address and name (from `/2/profile`): the organizer of invitations.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub email: String,
+    pub name: String,
+}
+
+/// Participants for `emails`, in that order: people already invited keep their answer, new ones
+/// wait for one (`NEEDS-ACTION`). With guests, the organizer (`me`) is added like the web app does.
+pub fn build_attendees(
+    emails: &[String],
+    existing: &[Attendee],
+    contacts: &[Contact],
+    me: Option<&Profile>,
+) -> Vec<Attendee> {
+    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    let contact_name = |addr: &str| {
+        contacts
+            .iter()
+            .find(|c| c.emails.iter().any(|e| same(e, addr)))
+            .map(|c| c.name.clone())
+            .filter(|n| !n.is_empty())
+    };
+    let is_me = |addr: &str| me.is_some_and(|p| same(&p.email, addr));
+    let mut out: Vec<Attendee> = Vec::new();
+    for addr in emails.iter().map(|e| e.trim()).filter(|e| e.contains('@')) {
+        if out.iter().any(|a| same(&a.address, addr)) {
+            continue;
+        }
+        out.push(match existing.iter().find(|a| same(&a.address, addr)) {
+            Some(a) => a.clone(),
+            None => Attendee {
+                address: addr.to_string(),
+                name: contact_name(addr)
+                    .or_else(|| me.filter(|_| is_me(addr)).map(|p| p.name.clone())),
+                state: if is_me(addr) {
+                    "ACCEPTED"
+                } else {
+                    "NEEDS-ACTION"
+                }
+                .into(),
+                organizer: is_me(addr),
+            },
+        });
+    }
+    if let Some(me) = me.filter(|p| !p.email.is_empty()) {
+        if !out.is_empty() && !out.iter().any(|a| a.organizer) {
+            out.push(
+                existing
+                    .iter()
+                    .find(|a| same(&a.address, &me.email))
+                    .cloned()
+                    .map(|mut a| {
+                        a.organizer = true;
+                        a
+                    })
+                    .unwrap_or_else(|| Attendee {
+                        address: me.email.clone(),
+                        name: Some(me.name.clone()).filter(|n| !n.is_empty()),
+                        state: "ACCEPTED".into(),
+                        organizer: true,
+                    }),
+            );
+        }
+    }
+    out
+}
+
+pub const KMEET_HOST: &str = "kmeet.infomaniak.com";
+
+/// Options for a new kMeet room (`POST /1/kmeet/rooms`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KmeetOptions {
+    /// Waiting room: the host lets people in.
+    pub lobby: bool,
+    pub password: bool,
+    /// Microphones muted when people join.
+    pub muted: bool,
+    /// End-to-end encryption.
+    pub e2ee: bool,
+}
+
+/// A kMeet link without the room API (no options): `https://kmeet.infomaniak.com/cal-<16 random>`.
+pub fn random_kmeet_url() -> String {
+    const ALPHABET: &[u8] = b"abcdefghijkmnpqrstuvwxyz23456789";
+    let mut bytes = [0u8; 16];
+    if getrandom::getrandom(&mut bytes).is_err() {
+        // no OS randomness: still unpredictable enough for a meeting link
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        bytes = t.to_le_bytes();
+    }
+    let slug: String = bytes
+        .iter()
+        .map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char)
+        .collect();
+    format!("https://{KMEET_HOST}/cal-{slug}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calendar_display_names() {
+        let cal = |name: &str| Calendar {
+            id: 1,
+            name: name.into(),
+            color: String::new(),
+            is_default: false,
+            read_only: true,
+        };
+        assert_eq!(
+            cal("PUBLIC_HOLIDAYS | suggested-locations-CH").display_name(),
+            "Public holidays (CH)"
+        );
+        assert_eq!(cal("PUBLIC_HOLIDAYS").display_name(), "Public holidays");
+        assert_eq!(cal("Work").display_name(), "Work");
+    }
+
+    fn sample() -> Value {
+        json!({
+            "id": 42, "calendar_id": 101, "title": "Dentist", "description": "", "location": "Nørrebrogade 12",
+            "start": "2026-12-03T16:00:00+01:00", "end": "2026-12-03T17:00:00+01:00",
+            "timezone_start": "Europe/Copenhagen", "timezone_end": "Europe/Copenhagen",
+            "fullday": false, "rrule": null, "alarms": [{"trigger": "-PT15M"}], "color": "#ff0000"
+        })
+    }
+
+    #[test]
+    fn parses_timed_event() {
+        let ev = Event::from_api(&sample()).unwrap();
+        assert_eq!(ev.server_id, Some(42));
+        assert_eq!(ev.rrule, None);
+        match ev.when {
+            When::Timed { start, end, ref tz } => {
+                assert_eq!(start.to_rfc3339(), "2026-12-03T15:00:00+00:00");
+                assert_eq!((end - start).num_minutes(), 60);
+                assert_eq!(tz, "Europe/Copenhagen");
+            }
+            _ => panic!("expected timed"),
+        }
+    }
+
+    #[test]
+    fn to_api_sends_wall_clock_and_keeps_unknown_fields() {
+        let raw = sample();
+        let ev = Event::from_api(&raw).unwrap();
+        let body = ev.to_api(Some(&raw)).unwrap();
+        assert_eq!(body["start"], "2026-12-03 16:00:00");
+        assert_eq!(body["end"], "2026-12-03 17:00:00");
+        assert_eq!(body["timezone_start"], "Europe/Copenhagen");
+        assert_eq!(body["alarms"], json!([{"trigger": "-PT15M"}]));
+        assert_eq!(body["color"], "#ff0000");
+        assert_eq!(body["rrule"], "");
+    }
+
+    #[test]
+    fn all_day_has_exclusive_end() {
+        let mut raw = sample();
+        raw["fullday"] = json!(true);
+        raw["start"] = json!("2026-12-04T00:00:00+01:00");
+        raw["end"] = json!("2026-12-06T00:00:00+01:00");
+        let ev = Event::from_api(&raw).unwrap();
+        assert_eq!(
+            ev.when,
+            When::AllDay {
+                start: NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(),
+                end: NaiveDate::from_ymd_opt(2026, 12, 6).unwrap()
+            }
+        );
+        let body = ev.to_api(Some(&raw)).unwrap();
+        assert_eq!(body["start"], "2026-12-04 00:00:00");
+        assert_eq!(body["end"], "2026-12-06 00:00:00");
+        assert_eq!(body["fullday"], true);
+    }
+
+    #[test]
+    fn wall_clock_input_is_read_in_its_zone() {
+        let (utc, wall) = parse_api_datetime("2026-07-01 12:00:00", "Europe/Copenhagen").unwrap();
+        assert_eq!(utc.to_rfc3339(), "2026-07-01T10:00:00+00:00");
+        assert_eq!(wall.to_string(), "2026-07-01 12:00:00");
+    }
+
+    fn att(address: &str, state: &str, organizer: bool) -> Attendee {
+        Attendee {
+            address: address.into(),
+            name: None,
+            state: state.into(),
+            organizer,
+        }
+    }
+
+    #[test]
+    fn attendees_keep_answers_and_get_an_organizer() {
+        let me = Profile {
+            email: "me@example.com".into(),
+            name: "Me Myself".into(),
+        };
+        let contacts = [Contact {
+            id: 7,
+            name: "Anna Jensen".into(),
+            emails: vec!["anna@example.com".into()],
+        }];
+        let existing = [att("bo@example.com", "ACCEPTED", false)];
+        let out = build_attendees(
+            &[
+                "Bo@example.com".into(),
+                "anna@example.com".into(),
+                "nope".into(),
+            ],
+            &existing,
+            &contacts,
+            Some(&me),
+        );
+        let got: Vec<(&str, Option<&str>, &str, bool)> = out
+            .iter()
+            .map(|a| {
+                (
+                    a.address.as_str(),
+                    a.name.as_deref(),
+                    a.state.as_str(),
+                    a.organizer,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("bo@example.com", None, "ACCEPTED", false),
+                (
+                    "anna@example.com",
+                    Some("Anna Jensen"),
+                    "NEEDS-ACTION",
+                    false
+                ),
+                ("me@example.com", Some("Me Myself"), "ACCEPTED", true),
+            ]
+        );
+        // nobody invited: no organizer either
+        assert!(build_attendees(&[], &existing, &contacts, Some(&me)).is_empty());
+    }
+
+    #[test]
+    fn put_keeps_attendee_keys_the_server_has() {
+        let mut ev = Event::from_api(&json!({
+            "id": 5, "calendar_id": 1, "title": "x",
+            "start": "2026-12-03T11:30:00+01:00", "end": "2026-12-03T12:30:00+01:00",
+            "timezone_start": "Europe/Copenhagen", "timezone_end": "Europe/Copenhagen",
+        }))
+        .unwrap();
+        ev.attendees = vec![att("anna@example.com", "ACCEPTED", false)];
+        let base = json!({"attendees": [{"address": "ANNA@example.com", "contactId": 7, "state": "NEEDS-ACTION"}]});
+        let body = ev.to_api(Some(&base)).unwrap();
+        assert_eq!(body["attendees"][0]["contactId"], 7);
+        assert_eq!(body["attendees"][0]["state"], "ACCEPTED");
+    }
+
+    #[test]
+    fn contacts_and_meeting_links() {
+        let c = Contact::from_api(
+            &json!({"id": 3, "name": "Bo", "emails": ["bo@x.dk", {"address": "b@y.dk"}, "nope"]}),
+        );
+        assert_eq!(c.unwrap().emails, ["bo@x.dk", "b@y.dk"]);
+        assert!(Contact::from_api(&json!({"id": 4, "name": "No mail", "emails": []})).is_none());
+        let (a, b) = (random_kmeet_url(), random_kmeet_url());
+        assert!(
+            a.starts_with("https://kmeet.infomaniak.com/cal-") && a.len() == 49,
+            "{a}"
+        );
+        assert_ne!(a, b);
+    }
+}

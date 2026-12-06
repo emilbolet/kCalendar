@@ -1,0 +1,125 @@
+# kCalendar (Rust + Slint)
+
+Cross-platform calendar (Linux, Windows, macOS) that syncs both ways with Infomaniak kSuite Calendar
+through the Infomaniak REST API, works offline, and creates kMeet video meetings. Rust, UI in Slint.
+
+This is a rewrite of the Python app (repo `calendual`: GTK 0.1.x on main, Qt port on its `cross-platform`
+branch). That repo is the reference for behaviour that is already worked out: sync rules, API quirks,
+UI details. Read it, don't copy its structure blindly.
+
+## Commands
+
+```sh
+make test       # cargo test --workspace (unit tests + sync against the mock server)
+make run-mock   # the app against tools/mock_server.py with throw-away data (safe for UI work)
+make run        # against the REAL account: needs KCALENDAR_TOKEN
+make lint       # rustfmt --check + clippy -D warnings (CI runs both)
+make release    # optimised build
+make deb        # .deb in target/debian/ (cargo-deb, metadata in app/Cargo.toml)
+make dev-deps   # apt packages for building Slint on Linux (asks for sudo)
+```
+
+## Layout
+
+```
+core/               kcalendar-core: no UI, testable headless
+  src/config.rs     paths (KCALENDAR_DATA_DIR), API base (KCALENDAR_API_BASE)
+  src/secrets.rs    the token: KCALENDAR_TOKEN, else keyring (org.kcalendar.Token; not the Python app's), else a 0600
+                    file; a non-default API base never touches the keyring (file in the data folder)
+  src/api.rs        InfomaniakApi (ureq, blocking), check_account() for the account window. ApiError: Network (offline/5xx/429), Auth (401/403), NotFound, Api
+  src/model.rs      Calendar, Event, When (Timed/AllDay), from_api / to_api
+  src/reminders.rs  due(): which reminders to show now (default 10 min for timed, none for all-day), unit-tested
+  src/recur.rs      occurrences() of a series in a date window (rrule crate), end_before() for "this and later"
+  src/store.rs      SQLite (rusqlite, bundled): events as JSON + server_raw + dirty/deleted/error flags, revision;
+                    `fired` (reminders shown); a save that changes only local-only fields is not marked dirty;
+                    `contacts`; `push_request` (send invitations / make a kMeet room) until the push
+  src/sync.rs       SyncEngine thread: push dirty rows (kMeet room via POST /1/kmeet/rooms, then PUT; a refused
+                    room falls back to a plain link), pull a window in 28-day chunks, server deletions, merge(),
+                    profile + contacts (hourly); notes for the status line
+  tests/mock_sync.rs  end-to-end sync against the mock server
+app/                kcalendar: the Slint UI
+  ui/app.slint      main window (toolbar, header + all-day row, time grid, status line, details popup)
+  ui/details.slint  the event details card (texts and flags come from details.rs)
+  ui/editor.slint   the editor window (a separate window, one at a time)
+  ui/account.slint  "Connect Infomaniak" window (token help, paste, check)
+  ui/timegrid.slint day / work week / week grid;  ui/month.slint month grid;  ui/minical.slint mini calendar
+  src/week.rs       week layout in hours/days (lanes, all-day rows), one box per occurrence, unit-tested
+  src/details.rs    what the details card shows (when text, rule in words, people), unit-tested
+  src/view.rs       View + Nav: range shown, stepping, title
+  src/month.rs      month view chips per day cell, unit-tested
+  src/minical.rs    mini calendar month grid with ISO week numbers, unit-tested
+  src/editor.rs     editor Form: from/to Event, validation, repeat presets, series shift, participants
+                    (suggestions, typed addresses), finish() = attendees + kMeet + PushRequest; unit-tested
+  src/edit_window.rs  opens EditorWindow and moves values between it and Form
+  src/account.rs    the account window: checks a token off the UI thread, saves or forgets it
+  src/tray.rs       tray icon (Linux: ksni StatusNotifierItem): Open, New event, Sync now, Start at login, Quit
+  src/instance.rs   one instance per data folder (interprocess local socket); a second start shows the first
+  src/autostart.rs  start at login with --background (.desktop / LaunchAgent / Run key via reg.exe)
+  src/notify.rs     reminder notifications (notify-rust); Linux: Join kMeet / click opens the day
+  src/main.rs       wiring: Store + SyncEngine (started / switched / stopped by the token) + AppWindow callbacks
+packaging/linux/  kcalendar.desktop (named like the window class, so docks match it)
+tools/mock_server.py  fake Infomaniak API (Python + dateutil), copied from the Python repo
+docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
+```
+
+## Architecture rules
+
+- **Local first.** The UI reads and writes only `Store`. It never calls the API (the account window's
+  token check is the one exception, on its own thread). A change = `store.save_local(...)` + `engine.request()`.
+- **Store::revision** goes up on every write; cache view data on it.
+- **Threads:** the sync engine runs on its own thread and reports only through its callback. That callback
+  must hop to the UI thread with `Weak::upgrade_in_event_loop` / `slint::invoke_from_event_loop`. Never
+  touch Slint objects from another thread.
+- **Merging:** `sync::merge(local, base, fresh)` is field-wise three-way (base = `server_raw` at the last
+  sync). Local-only fields (`reminder_minutes`) never go to the server. Adding a field to `Event`: decide
+  whether it belongs in `merge`, `to_api`, and `Store::apply_server` (which keeps local-only fields).
+- **Dates:** timed events keep UTC instants + IANA zone; all-day events are `NaiveDate`s with an exclusive
+  end. The API wants wall-clock `"Y-m-d H:i:s"` plus `timezone_start/end`, not UTC or ISO; it answers ISO
+  with offset. The UI works in local naive time.
+- **Preserve unknown server data:** PUT bodies start from the fresh server copy (`to_api(Some(fresh))`),
+  so alarms, attachments, colour, bookable_resource_id survive.
+- **Recurring events:** one row per series; `recur::occurrences` expands them locally, timed ones in the
+  event's own zone (wall clock survives DST). Exceptions (EXDATE / edited occurrences) are not handled yet.
+- **Read-only calendars** (`permission` not owner/write): never push to them.
+- Slint: keep pixel maths in `.slint`, logic and layout decisions in Rust (`week.rs`), tested.
+- Colours come from Slint's `Palette`, so light and dark both work. Check both.
+
+## Testing rules
+
+- Never let tests talk to the real Infomaniak API. Use `tools/mock_server.py` (`KCALENDAR_API_BASE`,
+  `KCALENDAR_TOKEN=test-token`, `KCALENDAR_DATA_DIR` in a temp folder).
+- When real API behaviour is learned: `docs/infomaniak-api.md` → `tools/mock_server.py` (make the fake
+  behave like the real thing) → a test that fails → the fix.
+- `make test` and `make lint` must pass before committing.
+- UI changes: run `make run-mock` and look at the result (light and dark).
+
+## Gotchas
+
+- The app was called Calendula (like the Python app) until 2026-12-05; it is kCalendar now, an
+  unofficial client: never present it as an Infomaniak product, no Infomaniak/kSuite logos. Data
+  folder `kcalendar` (the Python app's is `calendula`, the old one here `calendula-rs`).
+- Closing the main window only hides it (Linux, or wherever a tray icon is up): the app runs on for
+  reminders. Ctrl+Q or the tray's Quit end it. `make run*` started while one runs just shows that one.
+- Autostart, keyring and the single-instance socket use names apart from the Python app's
+  (kcalendar.desktop, org.kcalendar.KCalendar, KCalendar, org.kcalendar.Token): never touch the
+  Python app's (calendula.desktop, org.calendula.*).
+- Secrets: never print, log or commit the token. zbus logs raw D-Bus bytes at info: keep it at `warn`.
+- `make run-mock` sets KCALENDAR_TOKEN; to try the account window run without it (the mock token is
+  `test-token`). Testing against the mock never writes to the real keyring entry.
+- Debug builds are slow at building Slint views (a view switch ~1 s); judge speed on `make release`
+  (~50 ms). The first release build takes ~17 minutes (LTO).
+- Slint's default style differs per OS (fluent / cupertino). `SLINT_STYLE=fluent|material|cupertino|cosmic`
+  overrides it, **at build time** (`SLINT_STYLE=fluent-dark cargo build` to check dark mode; Cinnamon doesn't
+  report a dark preference to Slint). Rebuild without it afterwards.
+
+## Not done yet (roadmap, roughly in order)
+
+1. Recurrence: single-occurrence exceptions (find out the API format first), and the UI for "this and later"
+   (`recur::end_before` exists) once there is a popover.
+2. Drag to move/resize, "discard my change" on a refused push, Delete in the editor.
+3. Calendar visibility toggles (sidebar), remember the last view, scroll the grid to now.
+4. Preferences.
+5. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
+   the details card; Windows/macOS notifications have no buttons yet.
+6. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
+7. Packaging: Windows installer, macOS .app (signing/notarisation). The .deb is done (`make deb`).

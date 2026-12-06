@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = ["core", "app"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+authors = ["Emil Bolet"]
+rust-version = "1.82"
+
+[workspace.dependencies]
+kcalendar-core = { path = "core" }
+anyhow = "1"
+thiserror = "2"
+log = "0.4"
+env_logger = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+directories = "5"
+iana-time-zone = "0.1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+ureq = { version = "2", features = ["json"] }
+rrule = "0.14"
+slint = { version = "1", features = ["unstable-winit-030"] }
+slint-build = "1"
+open = "5"
+notify-rust = "4"
+interprocess = "2"
+getrandom = "0.2"
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+keyring = "3.6"
+secret-service = { version = "4", features = ["rt-async-io-crypto-rust"] }
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = true

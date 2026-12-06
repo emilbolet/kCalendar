@@ -1,0 +1,156 @@
+// The month view: six weeks of day cells with event chips. Rust (app/src/month.rs) decides which chip
+// goes where and in which order; this file decides how many fit and draws them.
+
+import { Palette } from "std-widgets.slint";
+
+export struct MonthCell {
+    number: string,
+    in-month: bool,
+    today: bool,
+    weekend: bool,
+    // how many chips the day has
+    count: int,
+}
+
+export struct MonthChip {
+    occ: int,
+    cell: int,
+    index: int,
+    count: int,
+    title: string,
+    time: string,
+    long: bool,
+    color: color,
+    text-color: color,
+    dirty: bool,
+}
+
+export component MonthView {
+    in property <[MonthCell]> cells;
+    in property <[MonthChip]> chips;
+    in property <color> line;
+
+    // a chip was clicked: its occurrence and where it is (window coordinates)
+    callback open(int, length, length, length);
+    // the day number or "+n more": show that day
+    callback day-clicked(int);
+    // double-click on a day: a new event on it
+    callback day-double-clicked(int);
+
+    property <length> head: 24px;
+    property <length> cw: root.width / 7;
+    property <length> ch: (root.height - root.head) / 6;
+    property <length> chip-h: 18px;
+    property <length> chip-top: 26px;
+    // chips that fit in a cell
+    property <int> fit: max(0, floor((root.ch - root.chip-top - 2px) / (root.chip-h + 2px)));
+
+    for name[i] in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]: Text {
+        x: i * root.cw + 8px;
+        y: 0;
+        height: root.head;
+        text: name;
+        color: Palette.foreground;
+        opacity: 0.65;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+
+    for c[i] in root.cells: cell := Rectangle {
+        property <int> shown: c.count > root.fit ? root.fit - 1 : c.count;
+        x: Math.mod(i, 7) * root.cw;
+        y: root.head + floor(i / 7) * root.ch;
+        width: root.cw;
+        height: root.ch;
+        background: !c.in-month || c.weekend ? Palette.alternate-background : transparent;
+        Rectangle { y: 0; height: 1px; background: root.line; }
+        Rectangle { x: 0; width: 1px; background: root.line; }
+        TouchArea { double-clicked => { root.day-double-clicked(i); } }
+        // day number, in a circle when it is today
+        Rectangle {
+            x: 4px;
+            y: 3px;
+            width: 22px;
+            height: 22px;
+            border-radius: 11px;
+            background: c.today ? Palette.accent-background
+                : (number-touch.has-hover ? Palette.foreground.transparentize(0.88) : transparent);
+            Text {
+                text: c.number;
+                font-size: 12px;
+                font-weight: 700;
+                color: c.today ? Palette.accent-foreground : Palette.foreground;
+                opacity: c.in-month || c.today ? 1 : 0.45;
+            }
+            number-touch := TouchArea { clicked => { root.day-clicked(i); } }
+        }
+        if c.count > cell.shown: Rectangle {
+            x: 3px;
+            y: root.chip-top + cell.shown * (root.chip-h + 2px);
+            width: parent.width - 6px;
+            height: root.chip-h;
+            Text {
+                x: 5px;
+                text: "+" + (c.count - cell.shown) + " more";
+                color: Palette.foreground;
+                opacity: 0.7;
+                font-size: 11px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            TouchArea { clicked => { root.day-clicked(i); } }
+        }
+    }
+
+    for e in root.chips: Rectangle {
+        property <int> shown: e.count > root.fit ? root.fit - 1 : e.count;
+        visible: e.index < self.shown;
+        x: Math.mod(e.cell, 7) * root.cw + 3px;
+        y: root.head + floor(e.cell / 7) * root.ch + root.chip-top + e.index * (root.chip-h + 2px);
+        width: root.cw - 6px;
+        height: root.chip-h;
+        border-radius: 4px;
+        background: e.long ? e.color : (touch.has-hover ? Palette.foreground.transparentize(0.9) : transparent);
+        opacity: e.dirty ? 0.7 : 1;
+        if e.long: Text {
+            x: 6px;
+            width: parent.width - 10px;
+            text: e.title;
+            color: e.text-color;
+            font-size: 11px;
+            font-weight: 700;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        if !e.long: HorizontalLayout {
+            padding-left: 4px;
+            padding-right: 4px;
+            spacing: 5px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 7px;
+                    height: 7px;
+                    border-radius: 3.5px;
+                    background: e.color;
+                }
+            }
+            Text {
+                text: e.time;
+                color: Palette.foreground;
+                font-size: 11px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Text {
+                text: e.title;
+                color: Palette.foreground;
+                font-size: 11px;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+        touch := TouchArea { clicked => { root.open(e.occ, self.absolute-position.x, self.absolute-position.y, self.width); } }
+    }
+}

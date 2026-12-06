@@ -1,0 +1,109 @@
+// "Connect Infomaniak": how to make an API token, a field to paste it, and the result of checking it.
+// Rust (app/src/account.rs) checks the token off the UI thread and saves it.
+
+import { Button, LineEdit, Palette } from "std-widgets.slint";
+
+component Para inherits Text {
+    color: Palette.foreground;
+    font-size: 13px;
+    wrap: word-wrap;
+}
+
+export component AccountWindow inherits Window {
+    title: "Connect Infomaniak – kCalendar";
+    icon: @image-url("kcalendar.svg");
+    preferred-width: 560px;
+    min-width: 460px;
+
+    in property <string> scopes;
+    // where a saved token is kept, in words
+    in property <string> place;
+    // a token is saved already / the token comes from KCALENDAR_TOKEN
+    in property <bool> has-saved;
+    in property <bool> from-env;
+    in-out property <string> token;
+    // 0 nothing yet, 1 checking, 2 connected, 3 error
+    in property <int> state;
+    in property <string> message;
+
+    callback connect();
+    callback cancel();
+    callback forget();
+    callback open-url(string);
+    // from Rust, when the check is done: on the UI thread
+    callback checked(bool, string);
+
+    forward-focus: field;
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+
+        Para {
+            text: "kCalendar talks to your kSuite calendar through the Infomaniak API. It needs a personal API token, which you create once:";
+        }
+        VerticalLayout {
+            padding-left: 8px;
+            spacing: 6px;
+            Para { text: "1.  Open the Infomaniak Manager and go to the API tokens page (Developer section)."; }
+            Para { text: "2.  Create a token with these scopes:  " + root.scopes; }
+            Para { text: "3.  Confirm with your password, copy the token and paste it below."; }
+        }
+        Para {
+            text: "The token is kept in " + root.place + ". kCalendar is an unofficial client, not made by Infomaniak.";
+            opacity: 0.7;
+            font-size: 12px;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Button {
+                text: "Open Infomaniak Manager";
+                clicked => { root.open-url("https://manager.infomaniak.com"); }
+            }
+            Button {
+                text: "Infomaniak's guide to tokens";
+                clicked => { root.open-url("https://faq.infomaniak.com/2582"); }
+            }
+        }
+        // the password field has its own eye button to show the text
+        field := LineEdit {
+            text <=> root.token;
+            input-type: InputType.password;
+            placeholder-text: root.has-saved
+                ? "A token is saved already – paste a new one to replace it"
+                : "Paste your API token here";
+            accepted => { root.connect(); }
+        }
+        if root.from-env: Para {
+            text: "KCALENDAR_TOKEN is set, so kCalendar uses that token while it is set. A token saved here is used when it is not.";
+            opacity: 0.7;
+            font-size: 12px;
+        }
+        if root.message != "": Para {
+            text: root.message;
+            color: root.state != 3 ? Palette.foreground
+                : Palette.color-scheme == ColorScheme.dark ? #ff7b72 : #c01c28;
+            opacity: root.state == 1 ? 0.7 : 1;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            if root.has-saved: Button {
+                text: "Forget the saved token";
+                clicked => { root.forget(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: "Cancel";
+                clicked => { root.cancel(); }
+            }
+            Button {
+                text: root.state == 1 ? "Checking…" : "Connect";
+                primary: true;
+                enabled: root.state != 1;
+                clicked => { root.connect(); }
+            }
+        }
+    }
+}

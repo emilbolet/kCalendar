@@ -1,0 +1,352 @@
+//! Recurring events: one stored row per series, occurrences expanded here, locally.
+//!
+//! Timed series are expanded in the event's own zone, so "every Monday 09:00 Europe/Copenhagen" stays at
+//! 09:00 across daylight-saving changes. All-day series are expanded on plain dates.
+//!
+//! Still unknown: how the API marks single-occurrence exceptions (see docs/infomaniak-api.md).
+//! Until that is known, every occurrence the rule produces is shown.
+
+use std::str::FromStr;
+
+use anyhow::{anyhow, Result};
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono_tz::Tz;
+use rrule::RRuleSet;
+
+use crate::model::{Event, When};
+
+/// The most occurrences one series yields for one window. A daily rule shows 7 in a week view.
+const LIMIT: u16 = 1000;
+
+/// The occurrences of `ev` that overlap the days `[from, to)`, where days are in `local` (the zone the
+/// UI shows). A non-recurring event is its own single occurrence. A rule that cannot be read shows
+/// the event once, at its own time, so nothing silently disappears.
+pub fn occurrences<Z: TimeZone>(
+    ev: &Event,
+    from: NaiveDate,
+    to: NaiveDate,
+    local: &Z,
+) -> Vec<When> {
+    let (a, b) = (midnight(from, local), midnight(to, local));
+    let overlaps = |w: &When| match w {
+        When::Timed { start, end, .. } => start < &b && (end > &a || (start == end && start >= &a)),
+        When::AllDay { start, end } => *start < to && *end > from,
+    };
+    let Some(rule) = ev.rrule.as_deref().filter(|r| !r.trim().is_empty()) else {
+        return Some(ev.when.clone()).filter(overlaps).into_iter().collect();
+    };
+    match expand(&ev.when, rule, from, to, a, b) {
+        Ok(all) => all.into_iter().filter(overlaps).collect(),
+        Err(e) => {
+            log::warn!("cannot expand {:?} ({rule}): {e:#}", ev.title);
+            Some(ev.when.clone()).filter(overlaps).into_iter().collect()
+        }
+    }
+}
+
+fn midnight<Z: TimeZone>(d: NaiveDate, zone: &Z) -> DateTime<Utc> {
+    let t = d.and_time(NaiveTime::MIN);
+    zone.from_local_datetime(&t)
+        .earliest()
+        // a zone that skips midnight (rare DST rules): an hour later exists
+        .or_else(|| {
+            zone.from_local_datetime(&(t + Duration::hours(1)))
+                .earliest()
+        })
+        .map(|x| x.with_timezone(&Utc))
+        .unwrap_or_else(|| Utc.from_utc_datetime(&t))
+}
+
+fn expand(
+    when: &When,
+    rule: &str,
+    from: NaiveDate,
+    to: NaiveDate,
+    a: DateTime<Utc>,
+    b: DateTime<Utc>,
+) -> Result<Vec<When>> {
+    let utc = rrule::Tz::UTC;
+    match when {
+        When::Timed { start, end, tz } => {
+            let zone: Tz = tz.parse().map_err(|e| anyhow!("time zone {tz:?}: {e}"))?;
+            let dur = *end - *start;
+            let wall = start.with_timezone(&zone).naive_local();
+            let text = format!(
+                "DTSTART;TZID={tz}:{}\nRRULE:{}",
+                wall.format("%Y%m%dT%H%M%S"),
+                normalise_until(rule, Some(&zone))
+            );
+            let set = RRuleSet::from_str(&text)?
+                .after((a - dur).with_timezone(&utc))
+                .before(b.with_timezone(&utc));
+            Ok(set
+                .all(LIMIT)
+                .dates
+                .into_iter()
+                .map(|s| {
+                    let s = s.with_timezone(&Utc);
+                    When::Timed {
+                        start: s,
+                        end: s + dur,
+                        tz: tz.clone(),
+                    }
+                })
+                .collect())
+        }
+        When::AllDay { start, end } => {
+            let days = *end - *start;
+            let text = format!(
+                "DTSTART:{}T000000Z\nRRULE:{}",
+                start.format("%Y%m%d"),
+                normalise_until(rule, None)
+            );
+            let at = |d: NaiveDate| Utc.from_utc_datetime(&d.and_time(NaiveTime::MIN));
+            let set = RRuleSet::from_str(&text)?
+                .after(at(from - days).with_timezone(&utc))
+                .before(at(to).with_timezone(&utc));
+            Ok(set
+                .all(LIMIT)
+                .dates
+                .into_iter()
+                .map(|s| {
+                    let s = s.date_naive();
+                    When::AllDay {
+                        start: s,
+                        end: s + days,
+                    }
+                })
+                .collect())
+        }
+    }
+}
+
+/// RFC 5545 wants UNTIL in UTC when DTSTART has a zone, and servers are not strict about it. Makes
+/// any UNTIL a UTC date-time: a bare date means the end of that day, a wall clock is read in `zone`
+/// (timed series) or as UTC (all-day series, expanded on UTC midnights).
+fn normalise_until(rule: &str, zone: Option<&Tz>) -> String {
+    rule.trim()
+        .trim_start_matches("RRULE:")
+        .split(';')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let Some(v) = p
+                .strip_prefix("UNTIL=")
+                .or_else(|| p.strip_prefix("until="))
+            else {
+                return p.to_string();
+            };
+            if v.ends_with('Z') {
+                return format!("UNTIL={v}");
+            }
+            let wall = if v.len() == 8 {
+                NaiveDate::parse_from_str(v, "%Y%m%d")
+                    .ok()
+                    .and_then(|d| d.and_hms_opt(23, 59, 59))
+            } else {
+                chrono::NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M%S").ok()
+            };
+            let Some(wall) = wall else {
+                return p.to_string(); // let the parser report it
+            };
+            let utc = match zone {
+                Some(z) => z
+                    .from_local_datetime(&wall)
+                    .earliest()
+                    .map(|t| t.with_timezone(&Utc).naive_utc())
+                    .unwrap_or(wall),
+                None => wall,
+            };
+            format!("UNTIL={}Z", utc.format("%Y%m%dT%H%M%S"))
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// "This and all later ones": the rule of `ev` ended just before the occurrence starting on
+/// `occurrence_day` (a date in the event's own zone for timed events). COUNT is dropped; UNTIL is the
+/// end of the previous day, written like the Infomaniak web app does (`UNTIL=YYYYMMDDT235959Z`).
+/// Returns `None` when nothing would be left (the occurrence is the first one).
+pub fn end_before(ev: &Event, occurrence_day: NaiveDate) -> Option<String> {
+    let rule = ev.rrule.as_deref()?;
+    let first_day = match &ev.when {
+        When::Timed { start, tz, .. } => match tz.parse::<Tz>() {
+            Ok(z) => start.with_timezone(&z).date_naive(),
+            Err(_) => start.date_naive(),
+        },
+        When::AllDay { start, .. } => *start,
+    };
+    if occurrence_day <= first_day {
+        return None;
+    }
+    let last = occurrence_day.pred_opt()?;
+    let mut parts: Vec<String> = rule
+        .trim()
+        .trim_start_matches("RRULE:")
+        .split(';')
+        .filter(|p| {
+            let k = p.split('=').next().unwrap_or_default().to_ascii_uppercase();
+            !p.is_empty() && k != "COUNT" && k != "UNTIL"
+        })
+        .map(str::to_string)
+        .collect();
+    parts.push(format!("UNTIL={}T235959Z", last.format("%Y%m%d")));
+    Some(parts.join(";"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(m: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, m, day).unwrap()
+    }
+
+    fn cph() -> Tz {
+        "Europe/Copenhagen".parse().unwrap()
+    }
+
+    /// A timed event at `h:m` wall clock in Copenhagen on 2026-`m`-`day`, lasting `mins`.
+    fn timed(m: u32, day: u32, h: u32, mins: i64, rrule: Option<&str>) -> Event {
+        let start = cph()
+            .with_ymd_and_hms(2026, m, day, h, 0, 0)
+            .unwrap()
+            .with_timezone(&Utc);
+        Event {
+            server_id: Some(1),
+            calendar_id: 1,
+            title: "x".into(),
+            description: String::new(),
+            location: String::new(),
+            when: When::Timed {
+                start,
+                end: start + Duration::minutes(mins),
+                tz: "Europe/Copenhagen".into(),
+            },
+            rrule: rrule.map(str::to_string),
+            meet_url: None,
+            attendees: vec![],
+            reminder_minutes: None,
+        }
+    }
+
+    fn all_day(start: NaiveDate, days: i64, rrule: &str) -> Event {
+        Event {
+            when: When::AllDay {
+                start,
+                end: start + Duration::days(days),
+            },
+            ..timed(1, 1, 0, 0, Some(rrule))
+        }
+    }
+
+    /// Local wall-clock (Copenhagen) starts, as "MM-DD HH:MM".
+    fn starts(ws: &[When]) -> Vec<String> {
+        ws.iter()
+            .map(|w| match w {
+                When::Timed { start, .. } => start
+                    .with_timezone(&cph())
+                    .format("%m-%d %H:%M")
+                    .to_string(),
+                When::AllDay { start, .. } => start.format("%m-%d").to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn single_event_is_its_own_occurrence() {
+        let ev = timed(12, 2, 10, 60, None);
+        assert_eq!(
+            starts(&occurrences(&ev, d(11, 30), d(12, 7), &cph())),
+            ["12-02 10:00"]
+        );
+        assert!(occurrences(&ev, d(12, 7), d(12, 14), &cph()).is_empty());
+    }
+
+    #[test]
+    fn weekly_by_day_in_one_week() {
+        let ev = timed(11, 2, 7, 45, Some("FREQ=WEEKLY;BYDAY=MO,WE,FR"));
+        assert_eq!(
+            starts(&occurrences(&ev, d(11, 30), d(12, 7), &cph())),
+            ["11-30 07:00", "12-02 07:00", "12-04 07:00"]
+        );
+    }
+
+    #[test]
+    fn wall_clock_survives_daylight_saving() {
+        // Copenhagen leaves summer time on 25 October 2026: still 09:00 local afterwards.
+        let ev = timed(10, 19, 9, 30, Some("FREQ=WEEKLY"));
+        assert_eq!(
+            starts(&occurrences(&ev, d(10, 19), d(11, 3), &cph())),
+            ["10-19 09:00", "10-26 09:00", "11-02 09:00"]
+        );
+    }
+
+    #[test]
+    fn occurrence_running_into_the_window_is_included() {
+        // daily 23:00 for 2 hours: Sunday's runs into Monday 30 Nov
+        let ev = timed(11, 1, 23, 120, Some("FREQ=DAILY"));
+        let got = starts(&occurrences(&ev, d(11, 30), d(12, 1), &cph()));
+        assert_eq!(got, ["11-29 23:00", "11-30 23:00"]);
+    }
+
+    #[test]
+    fn count_and_until_end_the_series() {
+        let ev = timed(11, 30, 9, 15, Some("FREQ=DAILY;COUNT=3"));
+        assert_eq!(occurrences(&ev, d(11, 30), d(12, 7), &cph()).len(), 3);
+        // a date-only UNTIL (no Z), as some clients write it: includes that day
+        let ev = timed(11, 30, 9, 15, Some("FREQ=DAILY;UNTIL=20261202"));
+        assert_eq!(occurrences(&ev, d(11, 30), d(12, 7), &cph()).len(), 3);
+        let ev = timed(11, 30, 9, 15, Some("FREQ=DAILY;UNTIL=20261202T235959Z"));
+        assert_eq!(occurrences(&ev, d(11, 30), d(12, 7), &cph()).len(), 3);
+    }
+
+    #[test]
+    fn all_day_series() {
+        // a two-day event every week from Friday 4 December
+        let ev = all_day(d(12, 4), 2, "FREQ=WEEKLY");
+        let got = occurrences(&ev, d(12, 7), d(12, 14), &cph());
+        // last week's Fri–Sat does not reach into this week; this week's does
+        assert_eq!(
+            got,
+            [When::AllDay {
+                start: d(12, 11),
+                end: d(12, 13)
+            }]
+        );
+        let ev = all_day(d(1, 1), 1, "FREQ=YEARLY");
+        assert_eq!(
+            starts(&occurrences(&ev, d(12, 28), d(12, 31), &cph())),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn bad_rule_shows_the_event_once() {
+        let ev = timed(12, 2, 10, 60, Some("FREQ=SOMETIMES"));
+        assert_eq!(
+            starts(&occurrences(&ev, d(11, 30), d(12, 7), &cph())),
+            ["12-02 10:00"]
+        );
+    }
+
+    #[test]
+    fn this_and_later_sets_until() {
+        let ev = timed(11, 2, 7, 45, Some("FREQ=WEEKLY;BYDAY=MO,WE;COUNT=20"));
+        let rule = end_before(&ev, d(12, 2)).unwrap();
+        assert_eq!(rule, "FREQ=WEEKLY;BYDAY=MO,WE;UNTIL=20261201T235959Z");
+        let cut = Event {
+            rrule: Some(rule),
+            ..ev.clone()
+        };
+        assert_eq!(
+            starts(&occurrences(&cut, d(11, 30), d(12, 7), &cph())),
+            ["11-30 07:00"]
+        );
+        assert_eq!(
+            end_before(&ev, d(11, 2)),
+            None,
+            "nothing left before the first"
+        );
+        assert_eq!(end_before(&timed(11, 2, 7, 45, None), d(12, 2)), None);
+    }
+}

@@ -1,0 +1,48 @@
+# Changelog
+
+## Unreleased (0.2.0)
+
+- Named kCalendar (it was a rewrite of Calendula). Unofficial: not made by Infomaniak. Its own data
+  folder (`kcalendar`) and keyring entry: connect once with your token.
+- New start in Rust with a Slint UI, for Linux, Windows and macOS.
+- Week view with all-day row, overlapping events side by side, now line.
+- Two-way sync with Infomaniak (pull in 28-day chunks, push create/update/delete, field-wise merge,
+  server-side deletions), offline-first SQLite store.
+- Recurring events show every occurrence (expanded locally in the event's own time zone, so they keep
+  their wall-clock time across daylight saving). A series deleted on the server is removed here even
+  when it started before the sync window.
+- Event details card on click: time, repeat rule, calendar, location, kMeet join button and link,
+  participants and their answers, description, sync state. Delete from it; for a repeating event
+  either all of it or "this and later" (ends the series the day before).
+- Event editor: title, calendar, all day, start and end (the end follows the start), repeat presets
+  or a custom rule ending never / on a date / after a number of times, location, notes. Opened from
+  the card's Edit button, by double-click on an empty slot, the New event button or the N key.
+  Editing one occurrence of a series moves the whole series by as much.
+- Meetings: "kMeet video meeting" in the editor. A new event gets a kMeet room on Infomaniak with
+  options (waiting room, password, muted microphones, end-to-end encryption); an existing one gets a
+  kMeet link. Without the kmeet scope a plain link is added and the status line says so.
+- Participants: add people by name or e-mail with suggestions from the Infomaniak address book;
+  their answers are shown. "Send invitations / updates by e-mail" (on for new events and when
+  someone is added); you are added as organizer like the web app does.
+- A .deb package (`make deb`) with a menu entry and the icon.
+- Deleting an event with participants asks whether to tell them by e-mail (ticked by default).
+- The editor scrolls when it is long; the buttons stay in view.
+- Runs on with its window closed, so reminders keep coming: a tray icon (Linux: KDE, Cinnamon, XFCE,
+  GNOME with the AppIndicator extension) with Open, New event, Sync now, Start at login and Quit.
+  Ctrl+Q quits. Starting kCalendar again shows the running one. "Start at login" starts it hidden.
+  Windows and macOS have no tray icon yet: there closing the window still quits.
+- Reminders: a desktop notification before an event (default 10 minutes before timed events, none
+  for all-day ones; per event in the editor: none, at the start, 5 minutes to 1 day before). Kept on
+  this computer only, never synced; each shows once, also after a restart. On Linux it has a
+  "Join kMeet" button and a click opens the event's day. Reminders run while kCalendar is open.
+- A read-only calendar that Infomaniak cannot list (the suggested public-holiday calendar answers
+  HTTP 500) no longer stops the sync of the others; the status line names it.
+- "Connect Infomaniak" window: how to make a token, paste it, checked against the API before it is
+  saved. The token is kept in the system keyring (Secret Service / Keychain / Credential Manager),
+  the same entry as the Python version, or a private file without a keyring. A bar under the toolbar
+  says when kCalendar is not connected or the token was refused; "Account…" in the status line opens
+  the window, which can also forget the token. KCALENDAR_TOKEN still overrides it.
+- Day, work week, week and month views (toolbar or D / X / W / M). The month shows six weeks with
+  all-day bars and timed events as dot, time and title, "+n more" when a day is full; a day number
+  opens that day. Mini calendar sidebar with week numbers (hidden in narrow windows); the editor's
+  date fields use the same calendar, with weeks from Monday.

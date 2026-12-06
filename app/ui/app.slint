@@ -1,0 +1,267 @@
+// kCalendar main window: toolbar with view switch, mini calendar sidebar, the active view (time grid
+// for day / work week / week, or month), the details card and the status line.
+
+import { Button, Palette } from "std-widgets.slint";
+import { DetailsCard, Details, Person } from "details.slint";
+import { EditorWindow, Day } from "editor.slint";
+import { TimeGrid, DayHeader, EventBox, AllDayBox } from "timegrid.slint";
+import { MonthView, MonthCell, MonthChip } from "month.slint";
+import { MiniCalendar, MiniDay } from "minical.slint";
+import { AccountWindow } from "account.slint";
+
+export { Details, Person, EditorWindow, AccountWindow, Day, DayHeader, EventBox, AllDayBox, MonthCell, MonthChip, MiniDay }
+
+// A toolbar button that shows whether it is the active choice.
+component ViewButton inherits Button {
+    in property <bool> active;
+    primary: self.active;
+}
+
+export component AppWindow inherits Window {
+    title: "kCalendar";
+    icon: @image-url("kcalendar.svg");
+    preferred-width: 1200px;
+    preferred-height: 800px;
+    min-width: 640px;
+    min-height: 420px;
+
+    in property <string> range-title;
+    in property <string> status;
+    // shown in a bar under the toolbar when kCalendar is not connected (or the token was refused)
+    in property <string> banner;
+    callback account();
+    // 0 day, 1 work week, 2 week, 3 month
+    in property <int> view: 2;
+
+    // time grid views
+    in property <[DayHeader]> days;
+    in property <[EventBox]> events;
+    in property <[AllDayBox]> all-day;
+    in property <int> all-day-rows: 0;
+    in property <int> now-day: -1;
+    in property <float> now-h: 0;
+
+    // month view
+    in property <[MonthCell]> month-cells;
+    in property <[MonthChip]> month-chips;
+
+    // mini calendar
+    in property <string> mini-title;
+    in property <[MiniDay]> mini-days;
+    in property <[int]> mini-weeks;
+
+    callback previous();
+    callback next();
+    callback today();
+    callback set-view(int);
+    callback sync-now();
+    callback mini-prev();
+    callback mini-next();
+    callback mini-picked(int);
+    // month view: show this day (index into month-cells) in the day view
+    callback show-day(int);
+    // Rust fills `details` for this occurrence; the card then opens beside the clicked box.
+    callback event-clicked(int);
+    in property <Details> details;
+    callback join-meeting(string);
+    // false: the whole event (every occurrence); true: this and all later occurrences
+    callback delete-occurrence(bool, bool);
+    // open the editor for the occurrence whose card is open
+    callback edit-selected();
+    // a new event: from the toolbar; by double-click on day `day` at `hour` (a fraction);
+    // or by double-click on a month cell (09:00)
+    callback new-event();
+    callback create-at(int, float);
+    callback create-on-cell(int);
+    // from the tray or a second start: 0 open, 1 new event, 2 sync now, 3 quit (tray::Command)
+    callback tray-command(int);
+    // quit for real (Ctrl+Q, tray): closing the window only hides it
+    callback quit();
+    // a reminder's "Open": show that day (year, month, day)
+    callback reveal-day(int, int, int);
+    // Rust asks for a redraw from the store (after a sync); handled on the UI thread
+    callback data-changed();
+
+    // Grid lines: a faint tint of the text colour, so they stay light in both light and dark.
+    property <color> line: Palette.foreground.transparentize(0.88);
+    property <color> strong-line: Palette.foreground.transparentize(0.75);
+
+    // where the clicked box is, in window coordinates, for placing the card
+    property <length> anchor-x;
+    property <length> anchor-y;
+    property <length> anchor-w;
+    property <bool> confirm-delete;
+
+    function open-card(occ: int, x: length, y: length, w: length) {
+        root.anchor-x = x;
+        root.anchor-y = y;
+        root.anchor-w = w;
+        root.confirm-delete = false;
+        root.event-clicked(occ);
+        card.show();
+    }
+
+    card := PopupWindow {
+        property <length> gap: 8px;
+        width: 340px;
+        // right of the box, or left of it when there is no room; inside the window vertically
+        x: root.anchor-x + root.anchor-w + self.gap + self.width <= root.width
+            ? root.anchor-x + root.anchor-w + self.gap
+            : max(self.gap, root.anchor-x - self.width - self.gap);
+        y: max(self.gap, min(root.anchor-y, root.height - self.height - self.gap));
+        close-policy: close-on-click-outside;
+
+        DetailsCard {
+            details: root.details;
+            line: root.strong-line;
+            confirm-delete <=> root.confirm-delete;
+            join(url) => { card.close(); root.join-meeting(url); }
+            delete(later, notify) => { card.close(); root.delete-occurrence(later, notify); }
+            edit => { card.close(); root.edit-selected(); }
+            dismiss => { card.close(); }
+        }
+    }
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.control && (event.text == "q" || event.text == "Q")) { root.quit(); return accept; }
+            if (event.text == Key.LeftArrow) { root.previous(); return accept; }
+            if (event.text == Key.RightArrow) { root.next(); return accept; }
+            if (event.text == "t") { root.today(); return accept; }
+            if (event.text == "n") { root.new-event(); return accept; }
+            if (event.text == "d") { root.set-view(0); return accept; }
+            if (event.text == "x") { root.set-view(1); return accept; }
+            if (event.text == "w") { root.set-view(2); return accept; }
+            if (event.text == "m") { root.set-view(3); return accept; }
+            reject
+        }
+
+        // placed explicitly, so the window is not sized from it (the sidebar depends on the width)
+        VerticalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            // -- toolbar ----------------------------------------------------------------------
+            HorizontalLayout {
+                padding: 6px;
+                spacing: 6px;
+                Button { text: "‹"; clicked => { root.previous(); } }
+                Button { text: "Today"; clicked => { root.today(); } }
+                Button { text: "›"; clicked => { root.next(); } }
+                Text {
+                    text: root.range-title;
+                    font-weight: 700;
+                    font-size: 15px;
+                    color: Palette.foreground;
+                    horizontal-stretch: 1;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    spacing: 2px;
+                    ViewButton { text: "Day"; active: root.view == 0; clicked => { root.set-view(0); } }
+                    ViewButton { text: "Work week"; active: root.view == 1; clicked => { root.set-view(1); } }
+                    ViewButton { text: "Week"; active: root.view == 2; clicked => { root.set-view(2); } }
+                    ViewButton { text: "Month"; active: root.view == 3; clicked => { root.set-view(3); } }
+                }
+                Rectangle { width: 6px; }
+                Button { text: "New event"; clicked => { root.new-event(); } }
+                Button { text: "Sync now"; clicked => { root.sync-now(); } }
+            }
+
+            if root.banner != "": Rectangle {
+                background: Palette.accent-background.transparentize(0.85);
+                HorizontalLayout {
+                    padding: 8px;
+                    padding-left: 12px;
+                    spacing: 10px;
+                    Text {
+                        text: root.banner;
+                        color: Palette.foreground;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        wrap: word-wrap;
+                    }
+                    Button {
+                        text: "Connect…";
+                        primary: true;
+                        clicked => { root.account(); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+                // -- sidebar (only when there is room) -------------------------------------------
+                if root.width >= 900px: VerticalLayout {
+                    padding: 10px;
+                    padding-top: 4px;
+                    alignment: start;
+                    MiniCalendar {
+                        title: root.mini-title;
+                        days: root.mini-days;
+                        weeks: root.mini-weeks;
+                        prev => { root.mini-prev(); }
+                        next => { root.mini-next(); }
+                        picked(i) => { root.mini-picked(i); }
+                    }
+                }
+
+                // -- the active view ------------------------------------------------------------
+                if root.view < 3: TimeGrid {
+                    horizontal-stretch: 1;
+                    days: root.days;
+                    events: root.events;
+                    all-day: root.all-day;
+                    all-day-rows: root.all-day-rows;
+                    now-day: root.now-day;
+                    now-h: root.now-h;
+                    line: root.line;
+                    strong-line: root.strong-line;
+                    open(occ, x, y, w) => { root.open-card(occ, x, y, w); }
+                    create-at(day, hour) => { root.create-at(day, hour); }
+                }
+                if root.view == 3: MonthView {
+                    horizontal-stretch: 1;
+                    cells: root.month-cells;
+                    chips: root.month-chips;
+                    line: root.line;
+                    open(occ, x, y, w) => { root.open-card(occ, x, y, w); }
+                    day-clicked(i) => { root.show-day(i); }
+                    day-double-clicked(i) => { root.create-on-cell(i); }
+                }
+            }
+
+            // -- status line ------------------------------------------------------------------
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-top: 3px;
+                padding-bottom: 3px;
+                Text {
+                    text: root.status;
+                    font-size: 12px;
+                    color: Palette.foreground;
+                    opacity: 0.75;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                account-link := Text {
+                    text: "Account…";
+                    font-size: 12px;
+                    color: Palette.accent-background;
+                    vertical-alignment: center;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.account(); }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,341 @@
+//! End-to-end sync against tools/mock_server.py (the fake Infomaniak API). Never the real API.
+//! Skipped (with a message) when python3 or python3-dateutil is missing.
+
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
+
+use chrono::{Duration, Utc};
+use kcalendar_core::api::InfomaniakApi;
+use kcalendar_core::model::{build_attendees, Event, KmeetOptions, When};
+use kcalendar_core::store::{PushRequest, Store};
+use kcalendar_core::sync::run_once;
+
+struct Mock {
+    child: Child,
+    url: String,
+}
+
+impl Drop for Mock {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn start_mock() -> Option<Mock> {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/mock_server.py");
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let mut child = Command::new(python)
+        .args([script, "0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut line = String::new();
+    BufReader::new(child.stdout.take()?)
+        .read_line(&mut line)
+        .ok()?;
+    let url = line.trim().to_string();
+    if !url.starts_with("http") {
+        let _ = child.kill();
+        return None;
+    }
+    Some(Mock { child, url })
+}
+
+#[test]
+fn pull_then_push_create_update_delete() {
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let store = Store::open_in_memory().unwrap();
+
+    // pull: calendars and the demo week
+    // the suggested holiday calendar answers 500 like the real one: skipped, the others sync
+    let notes = run_once(&store, &api).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains("Public holidays (CH)"), "{notes:?}");
+    assert_eq!(store.calendars().unwrap().len(), 3);
+    let events = store.events().unwrap();
+    assert!(
+        events.iter().any(|e| e.event.title == "Dentist"),
+        "demo events pulled"
+    );
+    let review = events
+        .iter()
+        .find(|e| e.event.title == "Project review")
+        .unwrap();
+    assert_eq!(
+        review.event.attendees.len(),
+        3,
+        "attendees come from GET /event/{{id}}"
+    );
+    let standup = events
+        .iter()
+        .filter(|e| e.event.title == "Team stand-up")
+        .count();
+    assert_eq!(standup, 1, "a recurring series is one row");
+
+    // push: create
+    let start = Utc::now() + Duration::days(1);
+    let ev = Event {
+        server_id: None,
+        calendar_id: 101,
+        title: "Made locally".into(),
+        description: String::new(),
+        location: String::new(),
+        when: When::Timed {
+            start,
+            end: start + Duration::hours(1),
+            tz: "Europe/Copenhagen".into(),
+        },
+        rrule: None,
+        meet_url: None,
+        attendees: vec![],
+        reminder_minutes: Some(5),
+    };
+    let id = store.save_local(None, &ev).unwrap();
+    run_once(&store, &api).unwrap();
+    let row = store.event(id).unwrap().unwrap();
+    assert!(!row.dirty, "{:?}", row.error);
+    let sid = row.event.server_id.expect("got a server id");
+
+    // push: update, local-only field kept
+    let mut changed = row.event.clone();
+    changed.title = "Renamed".into();
+    store.save_local(Some(id), &changed).unwrap();
+    run_once(&store, &api).unwrap();
+    let row = store.by_server_id(sid).unwrap().unwrap();
+    assert_eq!(row.event.title, "Renamed");
+    assert_eq!(row.event.reminder_minutes, Some(5));
+    assert!(!row.dirty);
+
+    // push: delete
+    store.delete_local(row.local_id).unwrap();
+    run_once(&store, &api).unwrap();
+    assert!(store.by_server_id(sid).unwrap().is_none());
+}
+
+/// A series that began long before the sync window still has occurrences in it. When it is deleted on
+/// the server (say in the web app), the next pull must drop it here too.
+#[test]
+fn old_series_deleted_on_server_goes_away() {
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let store = Store::open_in_memory().unwrap();
+
+    let start = Utc::now() - Duration::days(365);
+    let series = Event {
+        server_id: None,
+        calendar_id: 101,
+        title: "Old weekly".into(),
+        description: String::new(),
+        location: String::new(),
+        when: When::Timed {
+            start,
+            end: start + Duration::hours(1),
+            tz: "Europe/Copenhagen".into(),
+        },
+        rrule: Some("FREQ=WEEKLY".into()),
+        meet_url: None,
+        attendees: vec![],
+        reminder_minutes: None,
+    };
+    let sid = api.create_event(&series.to_api(None).unwrap()).unwrap();
+    run_once(&store, &api).unwrap();
+    assert!(
+        store.by_server_id(sid).unwrap().is_some(),
+        "pulled through its occurrences in the window"
+    );
+
+    api.delete_event(sid, 101, false).unwrap();
+    run_once(&store, &api).unwrap();
+    assert!(
+        store.by_server_id(sid).unwrap().is_none(),
+        "deleted on the server, so gone here"
+    );
+}
+
+/// The account dialog's check: a good token, a refused one, and no server at all.
+#[test]
+fn account_check() {
+    use kcalendar_core::api::check_account;
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    assert_eq!(
+        check_account(&InfomaniakApi::new(&mock.url, "test-token")).unwrap(),
+        "Connected as me@example.com: 3 calendars found."
+    );
+    let refused = check_account(&InfomaniakApi::new(&mock.url, "wrong")).unwrap_err();
+    assert!(refused.contains("refused"), "{refused}");
+    let offline = check_account(&InfomaniakApi::new("http://127.0.0.1:9", "x")).unwrap_err();
+    assert!(offline.contains("online"), "{offline}");
+}
+
+fn meeting(title: &str) -> Event {
+    let start = Utc::now() + Duration::days(2);
+    Event {
+        server_id: None,
+        calendar_id: 101,
+        title: title.into(),
+        description: "Agenda".into(),
+        location: String::new(),
+        when: When::Timed {
+            start,
+            end: start + Duration::hours(1),
+            tz: "Europe/Copenhagen".into(),
+        },
+        rrule: None,
+        meet_url: None,
+        attendees: vec![],
+        reminder_minutes: None,
+    }
+}
+
+/// A new meeting with a kMeet room and an invited contact: the room API makes the room and the
+/// event, a PUT adds the rest and asks Infomaniak to send the invitations.
+#[test]
+fn kmeet_meeting_with_invitations() {
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let store = Store::open_in_memory().unwrap();
+    run_once(&store, &api).unwrap();
+    let me = store.profile().unwrap().expect("profile kept");
+    assert_eq!(me.email, "me@example.com");
+    let contacts = store.contacts().unwrap();
+    assert_eq!(contacts.len(), 2, "address book pulled");
+
+    let mut ev = meeting("Kickoff");
+    ev.attendees = build_attendees(&["anna@example.com".into()], &[], &contacts, Some(&me));
+    let opts = KmeetOptions {
+        lobby: true,
+        ..Default::default()
+    };
+    let id = store
+        .save_local_with(
+            None,
+            &ev,
+            &PushRequest {
+                notify: true,
+                kmeet: Some(opts),
+            },
+        )
+        .unwrap();
+    let notes = run_once(&store, &api).unwrap();
+    assert!(!notes.iter().any(|n| n.contains("kMeet")), "{notes:?}");
+    let row = store.event(id).unwrap().unwrap();
+    assert!(!row.dirty, "{:?}", row.error);
+    let url = row.event.meet_url.clone().unwrap();
+    assert!(
+        url.starts_with("https://kmeet.infomaniak.com/room-"),
+        "{url}"
+    );
+    let raw = api.event(row.event.server_id.unwrap()).unwrap();
+    assert_eq!(raw["options"]["lobby_enabled"], true, "room options sent");
+    assert_eq!(raw["notifyAttendees"], true);
+    assert_eq!(raw["description"], "Agenda", "the PUT added the rest");
+    let people: Vec<(&str, bool)> = raw["attendees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            (
+                a["address"].as_str().unwrap(),
+                a["organizer"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        people,
+        [("anna@example.com", false), ("me@example.com", true)]
+    );
+    // one event, not a second one from a create
+    let same_title = store
+        .events()
+        .unwrap()
+        .iter()
+        .filter(|e| e.event.title == "Kickoff")
+        .count();
+    assert_eq!(same_title, 1);
+}
+
+/// Without the kmeet scope the room API is refused: the event still goes up, with a plain link.
+#[test]
+fn kmeet_refused_falls_back_to_a_plain_link() {
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token-no-kmeet");
+    let store = Store::open_in_memory().unwrap();
+    let id = store
+        .save_local_with(
+            None,
+            &meeting("No scope"),
+            &PushRequest {
+                notify: false,
+                kmeet: Some(KmeetOptions::default()),
+            },
+        )
+        .unwrap();
+    let notes = run_once(&store, &api).unwrap();
+    assert!(notes.iter().any(|n| n.contains("kmeet scope")), "{notes:?}");
+    let row = store.event(id).unwrap().unwrap();
+    assert!(!row.dirty, "{:?}", row.error);
+    let url = row.event.meet_url.unwrap();
+    assert!(
+        url.starts_with("https://kmeet.infomaniak.com/cal-"),
+        "{url}"
+    );
+    let raw = api.event(row.event.server_id.unwrap()).unwrap();
+    assert_eq!(raw["meet_room_url"], url.as_str());
+    assert_eq!(raw["notifyAttendees"], false);
+}
+
+/// Deleting a meeting: the participants hear about it only when the user said so.
+#[test]
+fn delete_tells_participants_only_when_asked() {
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let store = Store::open_in_memory().unwrap();
+    run_once(&store, &api).unwrap();
+    let me = store.profile().unwrap();
+    let mut ids = vec![];
+    for title in ["Told", "Not told"] {
+        let mut ev = meeting(title);
+        ev.attendees = build_attendees(&["anna@example.com".into()], &[], &[], me.as_ref());
+        ids.push(store.save_local(None, &ev).unwrap());
+    }
+    run_once(&store, &api).unwrap();
+    let sids: Vec<i64> = ids
+        .iter()
+        .map(|id| store.event(*id).unwrap().unwrap().event.server_id.unwrap())
+        .collect();
+    store.delete_local_with(ids[0], true).unwrap();
+    store.delete_local_with(ids[1], false).unwrap();
+    run_once(&store, &api).unwrap();
+    let deleted = |sid: i64| {
+        let r: serde_json::Value = ureq::get(&format!("{}/_mock/deleted/{sid}", mock.url))
+            .set("Authorization", "Bearer test-token")
+            .call()
+            .unwrap()
+            .into_json()
+            .unwrap();
+        r["data"]["notifyAttendees"].clone()
+    };
+    assert_eq!(deleted(sids[0]), true);
+    assert_eq!(deleted(sids[1]), false);
+}

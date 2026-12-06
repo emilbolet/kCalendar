@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="pink" x1="0" y1="0" x2="0.3" y2="1"><stop offset="0" stop-color="#ff4fb8"/><stop offset="1" stop-color="#8a4dff"/></linearGradient>
+    <linearGradient id="blue" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0" stop-color="#27d4f5"/><stop offset="1" stop-color="#2f6bff"/></linearGradient>
+    <linearGradient id="orange" x1="0" y1="0" x2="0.6" y2="1"><stop offset="0" stop-color="#ff5fa0"/><stop offset="1" stop-color="#ff9a2e"/></linearGradient>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff4fb8"/><stop offset=".55" stop-color="#8a4dff"/><stop offset="1" stop-color="#2f6bff"/></linearGradient>
+    <linearGradient id="band" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#ff9a2e"/><stop offset="1" stop-color="#ff5fa0"/></linearGradient>
+    <clipPath id="sq"><rect x="8" y="8" width="112" height="112" rx="28"/></clipPath>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#tile)"/>
+  <path d="M8 98 L120 70 V120 H8z" fill="url(#band)" clip-path="url(#sq)"/>
+  <rect x="28" y="34" width="72" height="62" rx="13" fill="#ffffff"/>
+  <rect x="28" y="50" width="72" height="3" fill="#8a4dff" fill-opacity=".3"/>
+  <rect x="41" y="26" width="8" height="17" rx="4" fill="#ffffff"/>
+  <rect x="79" y="26" width="8" height="17" rx="4" fill="#ffffff"/>
+  <rect x="39" y="61" width="15" height="25" rx="4.5" fill="url(#blue)"/>
+  <rect x="57" y="61" width="15" height="14" rx="4.5" fill="url(#orange)"/>
+  <rect x="75" y="69" width="14" height="17" rx="4.5" fill="url(#pink)"/>
+</svg>

@@ -1,0 +1,50 @@
+[package]
+name = "kcalendar"
+description = "Unofficial calendar for Infomaniak kSuite with offline sync and kMeet meetings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kcalendar-core.workspace = true
+anyhow.workspace = true
+log.workspace = true
+env_logger.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+slint.workspace = true
+open.workspace = true
+directories.workspace = true
+notify-rust.workspace = true
+interprocess.workspace = true
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+ksni.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true
+
+# `make deb` (cargo-deb). Depends: $auto (dpkg-shlibdeps) finds only linked libraries; winit and the
+# GL renderer load X11 / Wayland / xkbcommon / GL at runtime, so those are listed.
+[package.metadata.deb]
+name = "kcalendar"
+maintainer = "Emil Bolet <12206233+emilbolet@users.noreply.github.com>"
+copyright = "2026, Emil Bolet"
+section = "utils"
+priority = "optional"
+depends = "$auto, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libwayland-client0, libwayland-cursor0, libwayland-egl1, libegl1, libgl1"
+recommends = "gnome-keyring | kwalletmanager"
+extended-description = """\
+A calendar that keeps a local copy of your Infomaniak kSuite calendars, works \
+offline and syncs changes both ways. Desktop reminders, participants with \
+invitations, and kMeet video meetings. Runs on in the tray for reminders.
+.
+Unofficial: kCalendar is not made or endorsed by Infomaniak."""
+assets = [
+    ["target/release/kcalendar", "usr/bin/", "755"],
+    ["../packaging/linux/kcalendar.desktop", "usr/share/applications/", "644"],
+    ["ui/kcalendar.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["../README.md", "usr/share/doc/kcalendar/", "644"],
+]
