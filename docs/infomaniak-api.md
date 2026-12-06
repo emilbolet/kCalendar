@@ -141,6 +141,30 @@ all-day event and dragging it, a meeting with a kMeet room, deleting each one (t
   - Other endpoints seen there: `POST /pim/event/{id}/restore` (`recurrence_id`), `POST
     /pim/event/{id}/reply` (`reply`, `message`, `recurrence_id`), `GET /pim/calendar/meet-room`.
 
+## Tasks (to-dos), tried against the real API (2026-12-06, throw-away tasks, deleted afterwards)
+
+- **What the web app does** (its JS): a task is an event with `"type": "todo"` (other types:
+  `"event"`, `"event_poll"`) and the fields `done` (bool), `progress` (0-100), `priority` (default 5;
+  1 was accepted) and `due_date`. It reads them per calendar with `GET /1/calendar/pim/task?calendar_id=…`
+  and writes them through the event endpoints; the checkbox is
+  `PUT /1/calendar/pim/event/{id}/todo-progression` `{"progression": 100, "completed": true}`.
+- **Read**: `GET …/pim/task?calendar_id=` lists ALL tasks of the calendar (no date range), dated or
+  not, `created_at`/`updated_at` null there. The event list (`GET …/pim/event` with from/to) includes
+  only tasks DUE in the window, as items with `type: "todo"`. `GET …/event/{id}` gives one task.
+  A task has **no `start`/`end`/zones**: `due_date` is a bare date (`"2027-01-12"`) or null; plus
+  `done`, `progress`, `priority`, `description`, `location` (`""`), `private`, `has_attachments`.
+- **Create**: `POST …/pim/event` with `calendar_id`, `type: "todo"`, `title`, `description`, `due_date`
+  (`"Y-m-d H:i:s"` or null), `priority`, `progress`, `done` → the task (no start/end needed).
+- **Update** (`PUT …/event/{id}`): only accepted with `start` and `end` as `"Y-m-d H:i:s"` (the web
+  app sends them equal to the due date) and `timezone_start`/`timezone_end`; without them HTTP 500
+  (without the zones too), bare dates or null start/end give 422. `due_date: null` with start/end
+  present clears the due date; an undated task is edited the same way (start/end = any day, due
+  null). `done`/`progress` change through PUT as well. `fullday` is optional. The GET body sent
+  back is refused (500: no start/end).
+- `todo-progression` answers the task (`done: true`, `progress: 100`, new `updated_at`).
+- **Rate limit**: writes (PUT) answer **429** `too_many_request` with `context.limit: 10`,
+  `retry_after` seconds, after ~10 quick PUTs. The sync treats 429 as "try again later".
+
 ## Seen in a real probe (2026-12-03)
 
 - `GET /2/profile`: has `email`, `display_name`, `first_name`, `last_name`, `id` and
