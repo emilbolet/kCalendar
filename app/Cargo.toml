@@ -53,3 +53,13 @@ assets = [
     ["ui/kcalendar.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
     ["../README.md", "usr/share/doc/kcalendar/", "644"],
 ]
+
+# The release's .deb (`cargo deb --variant apt`, release.yml): also kCalendar's APT repository and its
+# key, so later versions come with the system's updates. Needs the repository's public key in
+# packaging/linux/apt/kcalendar-archive-keyring.gpg (CLAUDE.md, Releasing).
+[package.metadata.deb.variants.apt]
+name = "kcalendar"
+merge-assets.append = [
+    ["../packaging/linux/apt/kcalendar.sources", "etc/apt/sources.list.d/", "644"],
+    ["../packaging/linux/apt/kcalendar-archive-keyring.gpg", "usr/share/keyrings/", "644"],
+]

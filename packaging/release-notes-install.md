@@ -28,4 +28,4 @@ also has a minisign signature (`.minisig`); the key is
 
 kCalendar 0.3.0 and later tell you about new versions. Installed from the AppImage, the Windows
 zip or the macOS dmg, **Update now** in the status line installs them (checked against that key);
-the .deb offers the download.
+the .deb adds kCalendar's APT repository, so new versions come with the system's updates.

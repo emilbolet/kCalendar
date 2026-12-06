@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>kCalendar APT repository</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 3rem auto; padding: 0 1rem; }
+  pre { background: #8881; padding: .8rem; overflow-x: auto; }
+</style>
+</head>
+<body>
+<h1>kCalendar APT repository</h1>
+<p>Debian, Ubuntu and Mint packages of <a href="https://github.com/emilbolet/kCalendar">kCalendar</a>,
+an unofficial calendar for Infomaniak kSuite (not made or endorsed by Infomaniak).</p>
+<p>The <code>.deb</code> from the <a href="https://github.com/emilbolet/kCalendar/releases">releases page</a>
+adds this repository by itself, so new versions come with the system's updates. To add it by hand:</p>
+<pre>sudo curl -fsSLo /usr/share/keyrings/kcalendar-archive-keyring.gpg \
+  https://emilbolet.github.io/kCalendar/apt/kcalendar-archive-keyring.gpg
+sudo curl -fsSLo /etc/apt/sources.list.d/kcalendar.sources \
+  https://emilbolet.github.io/kCalendar/apt/kcalendar.sources
+sudo apt update &amp;&amp; sudo apt install kcalendar</pre>
+</body>
+</html>

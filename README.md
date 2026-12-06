@@ -19,6 +19,9 @@ Packages are on the [releases page](https://github.com/emilbolet/kCalendar/relea
 | Windows 10/11 | `kCalendar-*-windows-x64.zip`: unpack, start `kcalendar.exe` |
 | macOS 11 or later | `kCalendar-*-macos-universal.dmg`: drag kCalendar to Applications |
 
+The .deb adds kCalendar's [APT repository](https://emilbolet.github.io/kCalendar/apt/), so new
+versions come with the system's updates (from 0.3.0 on).
+
 Windows and macOS builds are not signed, so the system asks once before starting them (see the
 release notes). There is no tray icon there yet: closing the window quits kCalendar.
 

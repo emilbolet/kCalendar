@@ -9,6 +9,8 @@
 - **Update now** (AppImage, Windows, macOS): downloads the new version, checks its signature
   against the key built into kCalendar, puts it in place and restarts. A file that doesn't match
   is refused. The .deb keeps the Download link. Releases come with minisign signatures (`.minisig`).
+- An APT repository (https://emilbolet.github.io/kCalendar/apt): the release .deb adds it, so new
+  versions come with Debian's, Ubuntu's or Mint's own updates.
 
 ## 0.2.0 (2026-12-06)
 

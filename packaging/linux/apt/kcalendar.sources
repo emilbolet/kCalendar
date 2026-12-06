@@ -1,0 +1,7 @@
+# kCalendar's APT repository (https://github.com/emilbolet/kCalendar), so new versions come with
+# the system's updates. Installed by the kcalendar package: purge the package to remove it.
+Types: deb
+URIs: https://emilbolet.github.io/kCalendar/apt
+Suites: stable
+Components: main
+Signed-By: /usr/share/keyrings/kcalendar-archive-keyring.gpg

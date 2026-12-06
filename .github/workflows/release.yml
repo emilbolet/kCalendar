@@ -4,6 +4,7 @@
 #   Windows  zip with kcalendar.exe (x64)
 #   macOS    dmg with a universal kCalendar.app, signed ad hoc only
 #   SHA256SUMS, and a minisign signature (<file>.minisig) for every file
+# and then updates the APT repository on GitHub Pages (https://emilbolet.github.io/kCalendar/apt).
 # Run by hand (Actions → Release → Run workflow) it builds everything but publishes nothing: the
 # packages are the run's artifacts, to try before tagging.
 name: Release
@@ -68,7 +69,8 @@ jobs:
       - name: Build
         run: cargo build --release -p kcalendar
       - name: .deb
-        run: cargo deb -p kcalendar --no-build
+        # the variant that also adds kCalendar's APT repository (app/Cargo.toml)
+        run: cargo deb -p kcalendar --no-build --variant apt
       - name: AppImage
         run: packaging/linux/appimage.sh
       - name: Collect
@@ -163,3 +165,48 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --title "kCalendar ${{ needs.check.outputs.version }}" --notes-file notes.md --verify-tag
+
+  # kCalendar's APT repository on GitHub Pages, rebuilt from the last three releases' .debs (so no
+  # branch keeps old packages), signed with the secret APT_GPG_PRIVATE_KEY (no passphrase), whose
+  # public key is packaging/linux/apt/kcalendar-archive-keyring.gpg (in the .deb too).
+  apt:
+    if: github.event_name == 'push'
+    needs: [check, release]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}apt/
+    steps:
+      - uses: actions/checkout@v4
+      - name: The last three releases' .debs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir debs
+          for tag in $(gh release list --limit 3 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName'); do
+            gh release download "$tag" -p '*.deb' -D debs
+          done
+          ls -la debs
+      - name: Build and sign
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          if [ -z "$APT_GPG_PRIVATE_KEY" ]; then
+            echo "::error::secret APT_GPG_PRIVATE_KEY is missing (CLAUDE.md, Releasing)"; exit 1
+          fi
+          export GNUPGHOME="$(mktemp -d)"
+          printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+          packaging/linux/apt/build-repo.sh site/apt debs/*.deb
+          # the key in the .deb must be the one that signs
+          gpgv --keyring "$PWD/packaging/linux/apt/kcalendar-archive-keyring.gpg" site/apt/dists/stable/InRelease
+          printf '<!DOCTYPE html><meta http-equiv="refresh" content="0; url=apt/">\n' > site/index.html
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
+

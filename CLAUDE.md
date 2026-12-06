@@ -93,6 +93,8 @@ packaging/macos/  dmg.sh (universal .app via lipo, ad-hoc signed, in a dmg), Inf
 packaging/windows/  kcalendar.ico (embedded in the exe by app/build.rs via winresource)
 packaging/release-notes-install.md  appended to every GitHub release's notes
 packaging/minisign.pub  the release signing key's public half, built into the app (a comment = no key yet)
+packaging/linux/apt/  the APT repository: build-repo.sh (apt-ftparchive + gpg), kcalendar.sources and the
+                    keyring (both in the release .deb, `cargo deb --variant apt`), index.html
 tools/make-icons.py  .ico / .icns / .png from app/ui/kcalendar.svg (inkscape + Pillow); rerun after changing it
 tools/release-notes.sh  a version's CHANGELOG section (the release notes); fails when there is none
 .github/workflows/  ci.yml (push / PR, 3 OSes), release.yml (tag vX.Y.Z: CI, then packages, then the release)
@@ -161,6 +163,15 @@ packaging/minisign.pub (built into the app: "Update now" only installs files it 
 `gh secret set MINISIGN_SECRET_KEY < <that file>` and commit the .pub. Losing the key = a new one, and
 copies with the old key built in can't update themselves (they still show the download).
 
+APT repository (once): GitHub Pages with source "GitHub Actions", and the github-pages environment
+must allow tags `v*` to deploy. Signing key: `gpg --quick-gen-key "kCalendar APT repository" ed25519
+sign never` (no passphrase), `gpg --export <fpr> > packaging/linux/apt/kcalendar-archive-keyring.gpg`
+(committed; the release .deb installs it), `gpg --export-secret-keys --armor <fpr> | gh secret set
+APT_GPG_PRIVATE_KEY`. release.yml's `apt` job rebuilds the repository from the last three releases'
+.debs on every tag. The release .deb is `--variant apt` (needs that keyring file); `make deb` isn't.
+Try it locally: packaging/linux/apt/build-repo.sh with a scratch GNUPGHOME and
+KCALENDAR_APT_KEYRING, served with `python3 -m http.server`, read by `apt-get` with -o Dir::* options.
+
 Before the first tag of a version, try the packages: Actions → Release → Run workflow builds them
 all as the run's artifacts and publishes nothing. Then bump `[workspace.package] version` in Cargo.toml and rename the CHANGELOG's "## Unreleased (X.Y.Z)"
 heading to "## X.Y.Z (date)" in one "Release X.Y.Z" commit; then `git tag -a vX.Y.Z`, push main and
@@ -194,7 +205,7 @@ packages are built on Ubuntu 22.04 (glibc 2.35): don't move them to a newer runn
 2. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
    the details card; Windows/macOS notifications have no buttons yet.
 3. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
-4. Updates: an APT repository for the .deb. Done: the check and notice (update.rs), Update now for
-   AppImage / Windows / macOS (selfupdate.rs; Windows and macOS only tested by unit tests in CI).
+4. Updates: first real run of Update now on Windows / macOS (only unit-tested in CI so far) and of the
+   APT repository on Pages. Done: check + notice, Update now, the APT repository.
 5. Packaging: Windows installer + code signing, macOS signing/notarisation, Flatpak. Done: GitHub
    releases (release.yml) with .deb + AppImage (x86_64, arm64), Windows zip, unsigned macOS dmg.
