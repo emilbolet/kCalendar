@@ -38,6 +38,7 @@ core/               kcalendar-core: no UI, testable headless
   src/store.rs      SQLite (rusqlite, bundled): events as JSON + server_raw + dirty/deleted/error flags, revision;
                     `fired` (reminders shown); a save that changes only local-only fields is not marked dirty;
                     `contacts`; `push_request` (send invitations / make a kMeet room) until the push;
+                    `occurrence_ops` (single-occurrence changes) until the push;
                     discard_local_change() goes back to server_raw
   src/sync.rs       SyncEngine thread: push dirty rows (kMeet room via POST /1/kmeet/rooms, then PUT; a refused
                     room falls back to a plain link), pull a window (180 days back, 540 ahead, plus months
@@ -93,8 +94,12 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
   so alarms, attachments, colour, bookable_resource_id survive.
 - **Recurring events:** one row per series; `recur::occurrences` expands them locally, timed ones in the
   event's own zone (wall clock survives DST). Occurrences deleted or changed on the web are read into
-  `Event::exceptions` (server-only: deleted from the series' GET, changed from the list's `specific_oc`
-  items) and applied there; `recur::moved_at` gives a changed one's own texts. Writing them is unknown.
+  `Event::exceptions` (deleted from the series' GET, changed from the list's `specific_oc` items) and
+  applied there; `recur::moved_at` gives a changed one's own texts. "Only this one" (drag question,
+  card's delete) = `recur::only_this` → `Store::change_occurrence`: the exceptions change locally and
+  an `OccurrenceOp` is queued (`occurrence_ops`; the row counts as dirty, `apply_server` leaves it
+  alone); the push sends it with `scope: "one"` (DELETE / PUT), never the series. Without `scope`
+  the server acts on the whole series.
 - **Read-only calendars** (`permission` not owner/write): never push to them.
 - Slint: keep pixel maths in `.slint`, logic and layout decisions in Rust (`week.rs`), tested.
 - Drags (timegrid.slint, month.slint): a press becomes a drag after 5 px; the box stays put and a
@@ -137,9 +142,9 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 
 ## Not done yet (roadmap, roughly in order)
 
-1. Recurrence: writing single-occurrence changes (find the web app's request first; reading them is
-   done), and the UI for "this and later"
-   (`recur::end_before` exists) once there is a popover.
+1. Recurrence: "only this one" from the editor (texts and times of one occurrence: an
+   `OccurrenceOp::Change`); moving "this and later" (`scope: "next"` splits the series on the server,
+   see docs/infomaniak-api.md; deleting this and later is done with `recur::end_before`).
 2. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
    the details card; Windows/macOS notifications have no buttons yet.
 3. Participants: kMeet options for an existing event's room (the API has no update for rooms?).

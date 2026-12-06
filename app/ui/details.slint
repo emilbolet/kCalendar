@@ -48,8 +48,8 @@ export component DetailsCard inherits Rectangle {
     // the delete question's "Tell the participants", on each time it is asked (as in the Python app)
     property <bool> tell: true;
     callback join(string);
-    // (this and later, tell the participants)
-    callback delete(bool, bool);
+    // which occurrences (0 every one, 1 this and all later, 2 only this one), tell the participants
+    callback delete(int, bool);
     callback edit();
     callback dismiss();
     // throw away the refused change: back to what Infomaniak has
@@ -223,14 +223,18 @@ export component DetailsCard inherits Rectangle {
                     text: "Cancel";
                     clicked => { root.confirm-delete = false; }
                 }
+                if root.details.recurring: Button {
+                    text: "Only this one";
+                    clicked => { root.delete(2, root.details.notify-label != "" && root.tell); }
+                }
                 if root.details.can-end-series-here: Button {
                     text: "This and later";
-                    clicked => { root.delete(true, root.details.notify-label != "" && root.tell); }
+                    clicked => { root.delete(1, root.details.notify-label != "" && root.tell); }
                 }
                 Button {
-                    text: root.details.recurring ? "Delete all" : "Delete";
+                    text: root.details.recurring ? "All" : "Delete";
                     primary: true;
-                    clicked => { root.delete(false, root.details.notify-label != "" && root.tell); }
+                    clicked => { root.delete(0, root.details.notify-label != "" && root.tell); }
                 }
             }
         }

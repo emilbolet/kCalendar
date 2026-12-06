@@ -25,8 +25,10 @@ export struct MoveQuestion {
     text: string,
     // "Tell the 2 participants by e-mail", empty when nobody is to be told
     notify-label: string,
-    // the button: "Move" / "Move all"
+    // the button: "Move" / "All"
     action: string,
+    // a repeating event: move only the dragged occurrence ("Only this one"), else empty
+    one: string,
 }
 
 // A toolbar button that shows whether it is the active choice.
@@ -88,8 +90,8 @@ export component AppWindow inherits Window {
     callback event-clicked(int);
     in property <Details> details;
     callback join-meeting(string);
-    // false: the whole event (every occurrence); true: this and all later occurrences
-    callback delete-occurrence(bool, bool);
+    // which occurrences (0 every one, 1 this and all later, 2 only this one) and tell the participants
+    callback delete-occurrence(int, bool);
     // open the editor for the occurrence whose card is open
     callback edit-selected();
     // throw away the refused local change of the occurrence whose card is open
@@ -108,8 +110,8 @@ export component AppWindow inherits Window {
     // asked after a drag when the event repeats or has participants (Rust fills it, then shows it)
     in property <MoveQuestion> move-question;
     in-out property <bool> move-asking;
-    // the answer: move it (and tell the participants), or leave it
-    callback move-confirmed(bool);
+    // the answer: move it (and tell the participants; only the dragged occurrence), or leave it
+    callback move-confirmed(bool, bool);
     callback move-cancelled();
     // from the tray or a second start: 0 open, 1 new event, 2 sync now, 3 quit (tray::Command)
     callback tray-command(int);
@@ -154,7 +156,7 @@ export component AppWindow inherits Window {
             line: root.strong-line;
             confirm-delete <=> root.confirm-delete;
             join(url) => { card.close(); root.join-meeting(url); }
-            delete(later, notify) => { card.close(); root.delete-occurrence(later, notify); }
+            delete(which, notify) => { card.close(); root.delete-occurrence(which, notify); }
             edit => { card.close(); root.edit-selected(); }
             discard => { card.close(); root.discard-selected(); }
             dismiss => { card.close(); }
@@ -398,12 +400,19 @@ export component AppWindow inherits Window {
                             root.move-cancelled();
                         }
                     }
+                    if root.move-question.one != "": Button {
+                        text: root.move-question.one;
+                        clicked => {
+                            root.move-asking = false;
+                            root.move-confirmed(root.move-question.notify-label != "" && root.tell-moved, true);
+                        }
+                    }
                     Button {
                         text: root.move-question.action;
                         primary: true;
                         clicked => {
                             root.move-asking = false;
-                            root.move-confirmed(root.move-question.notify-label != "" && root.tell-moved);
+                            root.move-confirmed(root.move-question.notify-label != "" && root.tell-moved, false);
                         }
                     }
                 }

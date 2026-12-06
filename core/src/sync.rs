@@ -13,7 +13,9 @@ use chrono::{DateTime, Datelike, Local, Months, NaiveDate};
 use serde_json::Value;
 
 use crate::api::{ApiError, InfomaniakApi};
-use crate::model::{self, local_timezone, random_kmeet_url, Contact, Event, Moved, Profile, When};
+use crate::model::{
+    self, local_timezone, random_kmeet_url, Contact, Event, Moved, OccurrenceOp, Profile, When,
+};
 use crate::recur;
 use crate::store::{Store, StoredEvent};
 
@@ -297,17 +299,78 @@ fn push(store: &Store, api: &InfomaniakApi) -> Result<Vec<String>> {
     Ok(notes)
 }
 
-/// One dirty row. A note comes back when it was pushed with less than asked (no kMeet room).
+/// One row to push: the event itself when it changed, then its single-occurrence changes. A note
+/// comes back when it was pushed with less than asked (no kMeet room).
 fn push_one(store: &Store, api: &InfomaniakApi, row: &StoredEvent) -> Result<Option<String>> {
     let ev = &row.event;
-    let req = store.push_request(row.local_id)?;
     if row.deleted {
+        let req = store.push_request(row.local_id)?;
         if let Some(id) = ev.server_id {
             api.delete_event(id, ev.calendar_id, req.notify && !ev.attendees.is_empty())?;
         }
         store.forget(row.local_id)?;
         return Ok(None);
     }
+    let note = if row.dirty {
+        push_event(store, api, row)?
+    } else {
+        None
+    };
+    push_occurrences(store, api, row.local_id)?;
+    Ok(note)
+}
+
+/// The occurrence changes of a series ("only this one"), in order: a DELETE or a PUT with
+/// `scope: "one"` and the occurrence's `recurrence_id` (see docs/infomaniak-api.md). The pull after
+/// the push reads back what the server made of them.
+fn push_occurrences(store: &Store, api: &InfomaniakApi, local_id: i64) -> Result<()> {
+    let ops = store.occurrence_ops(local_id)?;
+    if ops.is_empty() {
+        return Ok(());
+    }
+    let Some(id) = store.event(local_id)?.and_then(|r| r.event.server_id) else {
+        return Ok(()); // the series is not on the server yet: the next round
+    };
+    let fresh_raw = match api.event(id) {
+        Ok(v) => v,
+        // the series was deleted on the server: nothing left to change
+        Err(ApiError::NotFound) => {
+            for q in ops {
+                store.occurrence_op_done(q.seq)?;
+            }
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let series = Event::from_api(&fresh_raw)?;
+    for q in ops {
+        let notify = q.notify && !series.attendees.is_empty();
+        match &q.op {
+            OccurrenceOp::Delete { .. } => {
+                api.delete_occurrence(id, series.calendar_id, &q.op.recurrence_id(), notify)?
+            }
+            OccurrenceOp::Change(m) => {
+                let mut occ = series.clone();
+                occ.when = m.when.clone();
+                occ.title = m.title.clone();
+                occ.location = m.location.clone();
+                occ.description = m.description.clone();
+                let mut body = occ.to_api(Some(&fresh_raw))?;
+                body["scope"] = Value::from("one");
+                body["recurrence_id"] = Value::from(q.op.recurrence_id());
+                body["notifyAttendees"] = Value::Bool(notify);
+                api.update_event(id, &body)?;
+            }
+        }
+        store.occurrence_op_done(q.seq)?;
+    }
+    Ok(())
+}
+
+/// A changed (or new) event: PUT on the server's copy, merged; or POST (with a kMeet room if asked).
+fn push_event(store: &Store, api: &InfomaniakApi, row: &StoredEvent) -> Result<Option<String>> {
+    let ev = &row.event;
+    let req = store.push_request(row.local_id)?;
     let notify = |body: &mut Value, ev: &Event| {
         body["notifyAttendees"] = Value::Bool(req.notify && !ev.attendees.is_empty());
     };

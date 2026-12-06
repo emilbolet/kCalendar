@@ -3,8 +3,9 @@
 //! Timed series are expanded in the event's own zone, so "every Monday 09:00 Europe/Copenhagen" stays at
 //! 09:00 across daylight-saving changes. All-day series are expanded on plain dates.
 //!
-//! Occurrences deleted or changed elsewhere (the web app) are applied from `Event::exceptions`:
-//! deleted ones are left out, changed ones show at their own times (see `moved_at` for their texts).
+//! Occurrences deleted or changed on their own (here or in the web app) are applied from
+//! `Event::exceptions`: deleted ones are left out, changed ones show at their own times (see
+//! `moved_at` for their texts). `only_this` turns a change of one occurrence into an `OccurrenceOp`.
 
 use std::str::FromStr;
 
@@ -13,7 +14,7 @@ use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use rrule::RRuleSet;
 
-use crate::model::{occurrence_key, Event, Moved, When};
+use crate::model::{occurrence_key, Event, Moved, OccurrenceOp, When};
 
 /// The most occurrences one series yields for one window. A daily rule shows 7 in a week view.
 const LIMIT: u16 = 1000;
@@ -62,6 +63,27 @@ pub fn occurrences<Z: TimeZone>(
 /// The changed occurrence of `ev` that `occ` is, if it is one: it has its own title, place and notes.
 pub fn moved_at<'a>(ev: &'a Event, occ: &When) -> Option<&'a Moved> {
     ev.exceptions.moved.iter().find(|m| &m.when == occ)
+}
+
+/// What `occ`, one occurrence of the series `ev`, would be as a single-occurrence change: deleted,
+/// or (`Some(new)`) given the times `new`, keeping its own texts if it was changed before.
+/// `None` when it cannot be named (a zone that cannot be read).
+pub fn only_this(ev: &Event, occ: &When, new: Option<&When>) -> Option<OccurrenceOp> {
+    let before = moved_at(ev, occ);
+    let original = match before {
+        Some(m) => m.original,
+        None => occurrence_key(occ, &ev.when)?,
+    };
+    Some(match new {
+        None => OccurrenceOp::Delete { original },
+        Some(when) => OccurrenceOp::Change(Moved {
+            original,
+            when: when.clone(),
+            title: before.map_or(ev.title.clone(), |m| m.title.clone()),
+            location: before.map_or(ev.location.clone(), |m| m.location.clone()),
+            description: before.map_or(ev.description.clone(), |m| m.description.clone()),
+        }),
+    })
 }
 
 fn sort_key(w: &When) -> DateTime<Utc> {
@@ -427,5 +449,35 @@ mod tests {
             start: d(12, 15),
             end: d(12, 16)
         }));
+    }
+
+    #[test]
+    fn only_this_names_the_occurrence_by_its_rule_start() {
+        let ev = timed(12, 1, 10, 60, Some("FREQ=DAILY;COUNT=5"));
+        let occs = occurrences(&ev, d(11, 30), d(12, 7), &cph());
+        let wed = d(12, 2).and_hms_opt(10, 0, 0).unwrap();
+        assert_eq!(
+            only_this(&ev, &occs[1], None),
+            Some(OccurrenceOp::Delete { original: wed })
+        );
+        // moved to 16:00 and retitled
+        let later = timed(12, 2, 16, 60, None).when;
+        let Some(OccurrenceOp::Change(m)) = only_this(&ev, &occs[1], Some(&later)) else {
+            panic!("a change")
+        };
+        assert_eq!((m.original, &m.when, m.title.as_str()), (wed, &later, "x"));
+        let mut ev2 = ev.clone();
+        ev2.exceptions.moved.push(Moved {
+            title: "own".into(),
+            ..m
+        });
+        // the moved one, moved again: still named by the rule's start, keeps its own title
+        let shown = occurrences(&ev2, d(11, 30), d(12, 7), &cph());
+        assert_eq!(starts(&shown)[1], "12-02 16:00");
+        let evening = timed(12, 2, 18, 60, None).when;
+        let Some(OccurrenceOp::Change(m)) = only_this(&ev2, &shown[1], Some(&evening)) else {
+            panic!("a change")
+        };
+        assert_eq!((m.original, m.title.as_str()), (wed, "own"));
     }
 }

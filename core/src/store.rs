@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
-use crate::model::{Calendar, Contact, Event, KmeetOptions};
+use crate::model::{Calendar, Contact, Event, KmeetOptions, OccurrenceOp};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS calendars (
@@ -43,6 +43,13 @@ CREATE TABLE IF NOT EXISTS push_request (
     notify   INTEGER NOT NULL DEFAULT 0,
     kmeet    TEXT
 );
+-- changes to single occurrences of a series (model::OccurrenceOp as JSON), in order, until pushed
+CREATE TABLE IF NOT EXISTS occurrence_ops (
+    seq      INTEGER PRIMARY KEY AUTOINCREMENT,
+    local_id INTEGER NOT NULL,
+    op       TEXT NOT NULL,
+    notify   INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS fired (
     key TEXT PRIMARY KEY,
     at  INTEGER NOT NULL
@@ -56,6 +63,15 @@ pub struct PushRequest {
     pub notify: bool,
     /// Create a kMeet room for the new event (`POST /1/kmeet/rooms`) with these options.
     pub kmeet: Option<KmeetOptions>,
+}
+
+/// A queued [`OccurrenceOp`]: `seq` names it for [`Store::occurrence_op_done`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueuedOp {
+    pub seq: i64,
+    pub op: OccurrenceOp,
+    /// Tell the participants by e-mail.
+    pub notify: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -195,9 +211,12 @@ impl Store {
         Ok(self.load("server_id = ?1", [server_id])?.pop())
     }
 
-    /// Rows with local changes to push, deletions included.
+    /// Rows with local changes to push, deletions and changed occurrences included.
     pub fn dirty_events(&self) -> Result<Vec<StoredEvent>> {
-        self.load("dirty = 1", [])
+        self.load(
+            "dirty = 1 OR local_id IN (SELECT local_id FROM occurrence_ops)",
+            [],
+        )
     }
 
     /// Rows that came from the server, for detecting server-side deletions.
@@ -274,6 +293,75 @@ impl Store {
         })?;
         self.bump();
         Ok(())
+    }
+
+    /// Only one occurrence of the series `local_id` changes ("only this one"): shown at once (the
+    /// series' exceptions), pushed as `op` without sending the series itself.
+    pub fn change_occurrence(&self, local_id: i64, op: &OccurrenceOp, notify: bool) -> Result<()> {
+        let Some(row) = self.event(local_id)? else {
+            return Ok(());
+        };
+        let mut ev = row.event;
+        ev.exceptions.apply(op);
+        let data = serde_json::to_string(&ev)?;
+        let text = serde_json::to_string(op)?;
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            tx.execute(
+                "UPDATE events SET data = ?2, error = NULL WHERE local_id = ?1",
+                params![local_id, data],
+            )?;
+            // an occurrence changed again: only the last change is sent
+            for old in Self::ops_in(&tx, local_id)? {
+                if old.op.original() == op.original() {
+                    tx.execute("DELETE FROM occurrence_ops WHERE seq = ?1", [old.seq])?;
+                }
+            }
+            tx.execute(
+                "INSERT INTO occurrence_ops (local_id, op, notify) VALUES (?1, ?2, ?3)",
+                params![local_id, text, notify],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })?;
+        self.bump();
+        Ok(())
+    }
+
+    fn ops_in(c: &Connection, local_id: i64) -> Result<Vec<QueuedOp>> {
+        let mut st = c.prepare(
+            "SELECT seq, op, notify FROM occurrence_ops WHERE local_id = ?1 ORDER BY seq",
+        )?;
+        let rows = st.query_map([local_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (seq, text, notify) = r?;
+            out.push(QueuedOp {
+                seq,
+                op: serde_json::from_str(&text)?,
+                notify,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The occurrence changes of `local_id` still to push, oldest first.
+    pub fn occurrence_ops(&self, local_id: i64) -> Result<Vec<QueuedOp>> {
+        self.with(|c| Self::ops_in(c, local_id))
+    }
+
+    /// The occurrence change `seq` was pushed (or its series is gone).
+    pub fn occurrence_op_done(&self, seq: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute("DELETE FROM occurrence_ops WHERE seq = ?1", [seq])?;
+            Ok(())
+        })
     }
 
     /// `save_local`, and what its push should also do. Requests add up until the push: an earlier
@@ -391,6 +479,7 @@ impl Store {
         ev.reminder_minutes = row.event.reminder_minutes;
         self.with(|c| {
             c.execute("DELETE FROM push_request WHERE local_id = ?1", [local_id])?;
+            c.execute("DELETE FROM occurrence_ops WHERE local_id = ?1", [local_id])?;
             c.execute(
                 "UPDATE events SET data = ?2, calendar_id = ?3, dirty = 0, deleted = 0, error = NULL
                  WHERE local_id = ?1",
@@ -407,21 +496,24 @@ impl Store {
         self.with(|c| {
             c.execute("DELETE FROM events WHERE local_id = ?1", [local_id])?;
             c.execute("DELETE FROM push_request WHERE local_id = ?1", [local_id])?;
+            c.execute("DELETE FROM occurrence_ops WHERE local_id = ?1", [local_id])?;
             Ok(())
         })?;
         self.bump();
         Ok(())
     }
 
-    /// A server copy arrived. Clean rows are replaced (local-only fields kept); dirty rows are left
-    /// to the sync's merge.
+    /// A server copy arrived. Clean rows are replaced (local-only fields kept); dirty rows, and rows
+    /// with occurrence changes still to push, are left to the sync.
     pub fn apply_server(&self, ev: &Event, raw: &Value) -> Result<()> {
         let Some(server_id) = ev.server_id else {
             return Ok(());
         };
         let existing = self.by_server_id(server_id)?;
-        if existing.as_ref().is_some_and(|e| e.dirty) {
-            return Ok(());
+        if let Some(e) = &existing {
+            if e.dirty || !self.occurrence_ops(e.local_id)?.is_empty() {
+                return Ok(());
+            }
         }
         let mut ev = ev.clone();
         if let Some(old) = &existing {
@@ -757,5 +849,82 @@ mod tests {
             .map(|c| c.name)
             .collect();
         assert_eq!(names, ["Anna", "bo"]);
+    }
+
+    #[test]
+    fn occurrence_changes_are_queued_shown_and_discarded() {
+        use crate::model::{Moved, OccurrenceOp};
+        let store = Store::open_in_memory().unwrap();
+        let mut ev = event("Daily");
+        ev.server_id = Some(7);
+        ev.rrule = Some("FREQ=DAILY;COUNT=5".into());
+        let raw = ev.to_api(None).unwrap();
+        store.apply_server(&ev, &raw).unwrap();
+        let id = store.by_server_id(7).unwrap().unwrap().local_id;
+        let original = chrono::NaiveDate::from_ymd_opt(2026, 12, 4)
+            .unwrap()
+            .and_hms_opt(16, 0, 0)
+            .unwrap();
+        let change = |title: &str| {
+            OccurrenceOp::Change(Moved {
+                original,
+                when: ev.when.clone(),
+                title: title.into(),
+                location: String::new(),
+                description: String::new(),
+            })
+        };
+        store
+            .change_occurrence(id, &change("first"), false)
+            .unwrap();
+        store
+            .change_occurrence(id, &change("second"), true)
+            .unwrap();
+        let ops = store.occurrence_ops(id).unwrap();
+        assert_eq!(
+            ops.len(),
+            1,
+            "only the last change of an occurrence is sent"
+        );
+        assert_eq!((ops[0].op.clone(), ops[0].notify), (change("second"), true));
+        let row = store.event(id).unwrap().unwrap();
+        assert!(!row.dirty, "the series itself is not sent");
+        assert_eq!(row.event.exceptions.moved.len(), 1);
+        assert_eq!(row.event.exceptions.moved[0].title, "second");
+        assert_eq!(store.dirty_events().unwrap().len(), 1, "but it is pushed");
+
+        // a server copy arriving before the push does not undo it
+        store.apply_server(&ev, &raw).unwrap();
+        assert_eq!(
+            store
+                .event(id)
+                .unwrap()
+                .unwrap()
+                .event
+                .exceptions
+                .moved
+                .len(),
+            1
+        );
+
+        // deleting the changed occurrence replaces the change
+        store
+            .change_occurrence(id, &OccurrenceOp::Delete { original }, false)
+            .unwrap();
+        let row = store.event(id).unwrap().unwrap();
+        assert!(row.event.exceptions.moved.is_empty());
+        assert_eq!(row.event.exceptions.removed, vec![original]);
+        assert_eq!(store.occurrence_ops(id).unwrap().len(), 1);
+
+        store.discard_local_change(id).unwrap();
+        assert!(store.occurrence_ops(id).unwrap().is_empty());
+        assert!(store
+            .event(id)
+            .unwrap()
+            .unwrap()
+            .event
+            .exceptions
+            .is_empty());
+        assert!(store.dirty_events().unwrap().is_empty());
     }
 }

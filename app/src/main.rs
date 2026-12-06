@@ -56,7 +56,13 @@ struct State {
     /// The occurrence whose details card is open.
     selected: Option<(i64, When)>,
     /// A dragged event waiting for the answer to "move all?" / "tell the participants?".
-    pending_move: Option<(i64, kcalendar_core::model::Event)>,
+    /// A drag waiting for the answer: the event moved as a whole, and (a series) the dragged
+    /// occurrence moved alone.
+    pending_move: Option<(
+        i64,
+        kcalendar_core::model::Event,
+        Option<kcalendar_core::model::OccurrenceOp>,
+    )>,
 }
 
 fn color_of((r, g, b): (u8, u8, u8)) -> Color {
@@ -269,14 +275,23 @@ fn card(row: &StoredEvent, occ: &When, cals: &[Calendar]) -> Details {
     }
 }
 
-/// Delete from the details card: the whole event, or (`this_and_later`) the series from `occ` on,
-/// by ending its rule the day before; `notify` tells the participants. Local only; the sync engine
-/// pushes it.
-fn delete(store: &Store, id: i64, occ: &When, this_and_later: bool, notify: bool) -> Result<()> {
+/// Which occurrences a delete from the details card is for (its `int`; 0 is every one).
+const DELETE_THIS_AND_LATER: i32 = 1;
+const DELETE_ONLY_THIS: i32 = 2;
+
+/// Delete from the details card: the whole event; the series from `occ` on (ending its rule the
+/// day before); or only `occ`. `notify` tells the participants. Local only; the sync engine pushes
+/// it.
+fn delete(store: &Store, id: i64, occ: &When, which: i32, notify: bool) -> Result<()> {
     let Some(row) = store.event(id)? else {
         return Ok(());
     };
-    let cut = this_and_later
+    if which == DELETE_ONLY_THIS && row.event.is_recurring() {
+        if let Some(op) = recur::only_this(&row.event, occ, None) {
+            return store.change_occurrence(id, &op, notify);
+        }
+    }
+    let cut = (which == DELETE_THIS_AND_LATER)
         .then(|| recur::end_before(&row.event, details::occurrence_day(occ)))
         .flatten();
     match cut {
@@ -616,12 +631,12 @@ fn main() -> Result<()> {
 
     ui.on_delete_occurrence({
         let (weak, state, engine) = (ui.as_weak(), state.clone(), engine.clone());
-        move |this_and_later, notify| {
+        move |which, notify| {
             let mut s = state.borrow_mut();
             let Some((id, occ)) = s.selected.take() else {
                 return;
             };
-            if let Err(e) = delete(&s.store, id, &occ, this_and_later, notify) {
+            if let Err(e) = delete(&s.store, id, &occ, which, notify) {
                 log::error!("cannot delete event {id}: {e:#}");
                 return;
             }
@@ -797,6 +812,10 @@ fn main() -> Result<()> {
                 return;
             };
             let ev = drag::apply(&row.event, &when, &new);
+            let one = ev
+                .is_recurring()
+                .then(|| recur::only_this(&row.event, &when, Some(&new)))
+                .flatten();
             let notify_label = details::notify_label(&ev.attendees);
             if ev.is_recurring() || !notify_label.is_empty() {
                 let title = if ev.title.trim().is_empty() {
@@ -806,20 +825,16 @@ fn main() -> Result<()> {
                 };
                 ui.set_move_question(MoveQuestion {
                     text: if ev.is_recurring() {
-                        format!("Move “{title}” and all its occurrences?")
+                        format!("“{title}” repeats. Move only this occurrence, or all of them?")
                     } else {
                         format!("Move “{title}”?")
                     }
                     .into(),
                     notify_label: notify_label.into(),
-                    action: if ev.is_recurring() {
-                        "Move all"
-                    } else {
-                        "Move"
-                    }
-                    .into(),
+                    action: if ev.is_recurring() { "All" } else { "Move" }.into(),
+                    one: if one.is_some() { "Only this one" } else { "" }.into(),
                 });
-                s.pending_move = Some((id, ev));
+                s.pending_move = Some((id, ev, one));
                 ui.set_move_asking(true);
                 return;
             }
@@ -832,15 +847,22 @@ fn main() -> Result<()> {
     });
     ui.on_move_confirmed({
         let (state, changed) = (state.clone(), changed.clone());
-        move |notify| {
-            let Some((id, ev)) = state.borrow_mut().pending_move.take() else {
+        move |notify, only_this| {
+            let Some((id, ev, one)) = state.borrow_mut().pending_move.take() else {
                 return;
             };
-            let req = PushRequest {
-                notify,
-                kmeet: None,
+            let store = state.borrow().store.clone();
+            let done = match one.filter(|_| only_this) {
+                Some(op) => store.change_occurrence(id, &op, notify),
+                None => {
+                    let req = PushRequest {
+                        notify,
+                        kmeet: None,
+                    };
+                    store.save_local_with(Some(id), &ev, &req).map(|_| ())
+                }
             };
-            if let Err(e) = state.borrow().store.save_local_with(Some(id), &ev, &req) {
+            if let Err(e) = done {
                 log::error!("cannot move event {id}: {e:#}");
             }
             changed();

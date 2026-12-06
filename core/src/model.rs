@@ -90,8 +90,8 @@ pub struct Event {
     pub attendees: Vec<Attendee>,
     /// Local only: never sent to the server.
     pub reminder_minutes: Option<i32>,
-    /// Single occurrences of a series deleted or changed elsewhere (the web app). Read from the
-    /// server only: kCalendar cannot write them yet (see docs/infomaniak-api.md).
+    /// Single occurrences of a series deleted or changed (here or elsewhere). Changed here they are
+    /// pushed as [`OccurrenceOp`]s; the series itself is not sent for them.
     #[serde(default, skip_serializing_if = "Exceptions::is_empty")]
     pub exceptions: Exceptions,
 }
@@ -111,6 +111,43 @@ pub struct Exceptions {
 impl Exceptions {
     pub fn is_empty(&self) -> bool {
         self.removed.is_empty() && self.moved.is_empty()
+    }
+
+    /// What `op` does to the occurrences, shown before it is pushed.
+    pub fn apply(&mut self, op: &OccurrenceOp) {
+        let original = op.original();
+        self.moved.retain(|m| m.original != original);
+        match op {
+            OccurrenceOp::Delete { .. } => {
+                if !self.removed.contains(&original) {
+                    self.removed.push(original);
+                }
+            }
+            OccurrenceOp::Change(m) => self.moved.push(m.clone()),
+        }
+    }
+}
+
+/// A change to one occurrence of a series ("only this one"), waiting for the push.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum OccurrenceOp {
+    /// Delete the occurrence the rule starts at `original` (see [`Exceptions`]).
+    Delete { original: NaiveDateTime },
+    /// Give it its own times and texts.
+    Change(Moved),
+}
+
+impl OccurrenceOp {
+    pub fn original(&self) -> NaiveDateTime {
+        match self {
+            OccurrenceOp::Delete { original } => *original,
+            OccurrenceOp::Change(m) => m.original,
+        }
+    }
+
+    /// The occurrence's name for the API: `recurrence_id` / `date`, wall clock in the series' zone.
+    pub fn recurrence_id(&self) -> String {
+        self.original().format(WALL_CLOCK).to_string()
     }
 }
 

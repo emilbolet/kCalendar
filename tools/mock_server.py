@@ -114,7 +114,8 @@ class FakeInfomaniak:
             ev.setdefault("recurrence_exceptions", []).append(
                 {"date": orig + ".000000", "timezone": ev["timezone_start"], "timezone_type": 3})
         else:
-            ev.setdefault("_changed", {})[orig] = {k: body[k] for k in ("start", "end", "title") if k in body}
+            ev.setdefault("_changed", {})[orig] = {
+                k: body[k] for k in ("start", "end", "title", "location", "description") if k in body}
         self.touch(ev)
 
     def _iso(self, wall, tzname):
@@ -161,7 +162,8 @@ class FakeInfomaniak:
                         continue
                     if orig in changed:
                         c = changed[orig]
-                        o = self.out(dict(ev, title=c.get("title", ev["title"])), c["start"], c["end"])
+                        o = self.out(dict(ev, **{k: c[k] for k in ("title", "location", "description") if k in c}),
+                                     c["start"], c["end"])
                         o["specific_oc"] = True
                     else:
                         o = self.out(ev, orig, (occ + (e - s)).strftime("%Y-%m-%d %H:%M:%S"))
@@ -246,10 +248,18 @@ def make_handler(fake):
                         return self._send(404, {"result": "error", "error": {"description": "not found"}})
                     if method == "GET":
                         return ok(fake.out(fake.events[eid]))
+                    scope = (body or {}).get("scope")
                     if method == "PUT":
                         err = body_errors(body)
                         if err:
                             return self._send(422, err)
+                        if scope == "one":
+                            # like the real API (2026-12-06): only that occurrence changes; answers the series
+                            fake.change_occurrence(eid, dict(body, change=body["recurrence_id"]))
+                            return ok(fake.out(fake.events[eid]))
+                        if scope is not None and scope != "all":
+                            return self._send(422, {"result": "error", "error": {
+                                "description": f"scope {scope} not in the mock"}})
                         # the body replaces the event: a field left out is gone; changed occurrences stay
                         ev = dict(body)
                         if "_changed" in fake.events[eid]:
@@ -259,6 +269,11 @@ def make_handler(fake):
                         fake.events[eid] = ev
                         return ok({"id": eid})
                     if method == "DELETE":
+                        if scope == "one":
+                            # like the real API (2026-12-06): that occurrence becomes a recurrence_exception
+                            fake.change_occurrence(eid, {"remove": body["recurrence_id"]})
+                            return ok(None)
+                        # without scope the whole series goes, recurrence_id or not (seen 2026-12-06)
                         del fake.events[eid]
                         fake.deleted[eid] = body   # for tests: GET /_mock/deleted/<id>
                         return ok(True)

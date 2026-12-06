@@ -635,3 +635,117 @@ fn occurrences_changed_elsewhere_are_shown() {
         "after the next pull"
     );
 }
+
+/// "Only this one" here: one occurrence moved and retitled, one deleted. Shown at once, pushed with
+/// `scope: "one"` (the series stays), and read back the same by the next pull.
+#[test]
+fn occurrences_changed_here_are_pushed() {
+    use kcalendar_core::model::{Moved, OccurrenceOp};
+    use kcalendar_core::recur;
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let store = Store::open_in_memory().unwrap();
+    let cph = chrono_tz::Europe::Copenhagen;
+    let monday = {
+        let t = (Utc::now() + Duration::days(14)).date_naive();
+        t - Duration::days(chrono::Datelike::weekday(&t).num_days_from_monday() as i64)
+    };
+    let naive = |days: i64, h: u32| {
+        (monday + Duration::days(days))
+            .and_hms_opt(h, 0, 0)
+            .unwrap()
+    };
+    let wall = |days: i64, h: u32| naive(days, h).format("%Y-%m-%d %H:%M:%S").to_string();
+    let id = api
+        .create_event(&serde_json::json!({
+            "calendar_id": 101, "title": "Daily", "fullday": false, "rrule": "FREQ=DAILY;COUNT=5",
+            "start": wall(0, 10), "end": wall(0, 11),
+            "timezone_start": "Europe/Copenhagen", "timezone_end": "Europe/Copenhagen",
+        }))
+        .unwrap();
+    run_once(&store, &api).unwrap();
+    let local_id = store.by_server_id(id).unwrap().unwrap().local_id;
+
+    let at = |days: i64, h: u32| {
+        chrono::TimeZone::from_local_datetime(&cph, &naive(days, h))
+            .unwrap()
+            .with_timezone(&Utc)
+    };
+    let moved = OccurrenceOp::Change(Moved {
+        original: naive(2, 10),
+        when: When::Timed {
+            start: at(2, 16),
+            end: at(2, 17),
+            tz: "Europe/Copenhagen".into(),
+        },
+        title: "Daily (moved here)".into(),
+        location: "Room 2".into(),
+        description: "".into(),
+    });
+    store.change_occurrence(local_id, &moved, false).unwrap();
+    store
+        .change_occurrence(
+            local_id,
+            &OccurrenceOp::Delete {
+                original: naive(3, 10),
+            },
+            false,
+        )
+        .unwrap();
+
+    let shown = |store: &Store| -> Vec<(String, String, String)> {
+        let row = store
+            .by_server_id(id)
+            .unwrap()
+            .expect("the series is still there");
+        recur::occurrences(&row.event, monday, monday + Duration::days(7), &cph)
+            .iter()
+            .map(|w| {
+                let m = recur::moved_at(&row.event, w);
+                let When::Timed { start, .. } = w else {
+                    panic!("timed")
+                };
+                (
+                    start.with_timezone(&cph).format("%a %H:%M").to_string(),
+                    m.map_or(row.event.title.clone(), |m| m.title.clone()),
+                    m.map_or(String::new(), |m| m.location.clone()),
+                )
+            })
+            .collect()
+    };
+    let s = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+    let expected = vec![
+        s("Mon 10:00", "Daily", ""),
+        s("Tue 10:00", "Daily", ""),
+        s("Wed 16:00", "Daily (moved here)", "Room 2"),
+        s("Fri 10:00", "Daily", ""),
+    ];
+    assert_eq!(shown(&store), expected, "before the push");
+    assert_eq!(
+        store.dirty_events().unwrap().len(),
+        1,
+        "waiting for the push"
+    );
+
+    // the pull before the push must not undo them
+    run_once(&store, &api).unwrap();
+    let row = store.by_server_id(id).unwrap().unwrap();
+    assert!(row.error.is_none(), "refused: {:?}", row.error);
+    assert!(store.occurrence_ops(local_id).unwrap().is_empty(), "pushed");
+    assert!(store.dirty_events().unwrap().is_empty());
+    assert_eq!(shown(&store), expected, "after the push and pull");
+
+    // on the server: the series is there, the occurrences changed (as the list says)
+    let series = api.event(id).unwrap();
+    assert_eq!(series["title"], "Daily", "the series itself is unchanged");
+    assert_eq!(
+        series["recurrence_exceptions"][0]["date"],
+        format!("{}.000000", wall(3, 10))
+    );
+    let fresh = Store::open_in_memory().unwrap();
+    run_once(&fresh, &api).unwrap();
+    assert_eq!(shown(&fresh), expected, "what another computer reads");
+}

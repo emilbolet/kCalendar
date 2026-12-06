@@ -161,6 +161,27 @@ impl InfomaniakApi {
         .map(|_| ())
     }
 
+    /// Deletes one occurrence of the series `id` (`recurrence_id`: its start from the rule, wall
+    /// clock in the series' zone). Without `scope` the server would delete the whole series.
+    pub fn delete_occurrence(
+        &self,
+        id: i64,
+        calendar_id: i64,
+        recurrence_id: &str,
+        notify: bool,
+    ) -> ApiResult<()> {
+        let cal = calendar_id.to_string();
+        let body =
+            json!({"recurrence_id": recurrence_id, "scope": "one", "notifyAttendees": notify});
+        self.call(
+            "DELETE",
+            &format!("/1/calendar/pim/event/{id}"),
+            &[("calendar_id", &cal)],
+            Some(&body),
+        )
+        .map(|_| ())
+    }
+
     pub fn delete_event(&self, id: i64, calendar_id: i64, notify: bool) -> ApiResult<()> {
         let cal = calendar_id.to_string();
         let body = json!({"notifyAttendees": notify, "imip_request": notify});
