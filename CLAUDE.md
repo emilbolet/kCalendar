@@ -31,7 +31,7 @@ core/               kcalendar-core: no UI, testable headless
   src/reminders.rs  due(): which reminders to show now (default from the preferences, 10 min unless changed;
                     none for all-day), unit-tested
   src/settings.rs   preferences as settings.json in the config folder (default reminder, sync minutes, keep
-                    running, hidden calendars); missing fields take defaults
+                    running, hidden calendars, last view); missing fields take defaults
   src/probe.rs      `--probe`: the API's answers anonymised (redact()), written to ~/kcalendar-probe.json
   src/recur.rs      occurrences() of a series in a date window (rrule crate, minus deleted / plus changed
                     occurrences), moved_at(), end_before() for "this and later"
@@ -99,6 +99,8 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 - Slint: keep pixel maths in `.slint`, logic and layout decisions in Rust (`week.rs`), tested.
 - Drags (timegrid.slint, month.slint): a press becomes a drag after 5 px; the box stays put and a
   ghost shows where it lands; on release the view reports days/minutes (`move-event`), never times.
+  In the time grid a drag held near the top/bottom edge scrolls it (a Timer); distances count the
+  scrolling once (`track()`: `mouse-y` inside the scrolled content already includes it).
 - Colours come from Slint's `Palette`, so light and dark both work. Check both.
 
 ## Testing rules
@@ -125,6 +127,8 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 - Secrets: never print, log or commit the token. zbus logs raw D-Bus bytes at info: keep it at `warn`.
 - `make run-mock` sets KCALENDAR_TOKEN; to try the account window run without it (the mock token is
   `test-token`). Testing against the mock never writes to the real keyring entry.
+- `make test` / `make lint` do not rebuild `target/debug/kcalendar`: `cargo build -p kcalendar` before
+  starting that binary by hand, or you are looking at the old one.
 - Debug builds are slow at building Slint views (a view switch ~1 s); judge speed on `make release`
   (~50 ms). The first release build takes ~17 minutes (LTO).
 - Slint's default style differs per OS (fluent / cupertino). `SLINT_STYLE=fluent|material|cupertino|cosmic`
@@ -136,8 +140,7 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 1. Recurrence: writing single-occurrence changes (find the web app's request first; reading them is
    done), and the UI for "this and later"
    (`recur::end_before` exists) once there is a popover.
-2. Remember the last view, scroll the grid to now; auto-scroll while dragging near the grid's edge.
-3. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
+2. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
    the details card; Windows/macOS notifications have no buttons yet.
-4. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
-5. Packaging: Windows installer, macOS .app (signing/notarisation). The .deb is done (`make deb`).
+3. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
+4. Packaging: Windows installer, macOS .app (signing/notarisation). The .deb is done (`make deb`).

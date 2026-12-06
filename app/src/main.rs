@@ -413,7 +413,7 @@ fn main() -> Result<()> {
         settings_file: settings_file.clone(),
         calendar_ids: Vec::new(),
         nav: Nav {
-            view: View::Week,
+            view: View::from_name(&settings.borrow().view),
             anchor: Local::now().date_naive(),
         },
         mini_month: Local::now().date_naive(),
@@ -487,7 +487,17 @@ fn main() -> Result<()> {
     };
     ui.on_previous(navigate(Nav::step, -1));
     ui.on_next(navigate(Nav::step, 1));
-    ui.on_today(navigate(|n, _| n.anchor = Local::now().date_naive(), 0));
+    ui.on_today({
+        let to_today = navigate(|n, _| n.anchor = Local::now().date_naive(), 0);
+        let weak = ui.as_weak();
+        move || {
+            to_today();
+            // the time grid scrolls to the current hour as well
+            if let Some(ui) = weak.upgrade() {
+                ui.set_scroll_now(ui.get_scroll_now() + 1);
+            }
+        }
+    });
     ui.on_set_view({
         let (weak, state) = (ui.as_weak(), state.clone());
         move |v| {
@@ -495,6 +505,15 @@ fn main() -> Result<()> {
             s.nav.view = View::from_index(v);
             if let Some(ui) = weak.upgrade() {
                 refresh(&ui, &mut s);
+            }
+            // shown again at the next start
+            let name = s.nav.view.name();
+            if s.settings.borrow().view != name {
+                let mut settings = s.settings.borrow_mut();
+                settings.view = name.into();
+                if let Err(e) = settings.save(&s.settings_file) {
+                    log::warn!("view not saved: {e:#}");
+                }
             }
         }
     });

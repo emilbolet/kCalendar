@@ -62,6 +62,8 @@ export component AppWindow inherits Window {
     in property <int> all-day-rows: 0;
     in property <int> now-day: -1;
     in property <float> now-h: 0;
+    // goes up when the time grid should scroll to the current hour (Today)
+    in property <int> scroll-now: 0;
 
     // month view
     in property <[MonthCell]> month-cells;
@@ -291,6 +293,7 @@ export component AppWindow inherits Window {
                     all-day-rows: root.all-day-rows;
                     now-day: root.now-day;
                     now-h: root.now-h;
+                    scroll-now: root.scroll-now;
                     line: root.line;
                     strong-line: root.strong-line;
                     open(occ, x, y, w) => { root.open-card(occ, x, y, w); }

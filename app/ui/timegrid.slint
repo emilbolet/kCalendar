@@ -50,6 +50,8 @@ export component TimeGrid {
     // day index of "now" in the shown days, -1 if not shown; hour as a fraction
     in property <int> now-day: -1;
     in property <float> now-h: 0;
+    // goes up when the grid should scroll to the current hour again (Today)
+    in property <int> scroll-now: 0;
     in property <color> line;
     in property <color> strong-line;
 
@@ -80,6 +82,46 @@ export component TimeGrid {
     property <float> sel-b: 0;
     // a press moves this far before it is a drag rather than a click
     property <length> threshold: 5px;
+    // modes 1-3: how far the pointer is from the press on screen (dy) and from the grid's visible
+    // top (vy), and where the grid was scrolled when the drag began: the grid scrolls while the
+    // pointer waits near its top or bottom edge
+    property <length> drag-dy: 0;
+    property <length> pointer-vy: 0;
+    property <length> drag-scroll0: 0;
+    // mode 3: where the press was, in the grid's content
+    property <length> sel-press-y: 0;
+    property <length> edge: 28px;
+
+    changed scroll-now => { root.scroll-to-now(); }
+
+    // the current hour a little below the top when today is shown, else the working day
+    function scroll-to-now() {
+        root.scroll-to(root.now-day >= 0 ? (root.now-h - 1.5) * root.hour-height : 7 * root.hour-height);
+    }
+    function scroll-to(top: length) {
+        grid.content-y = -Math.clamp(top, 0, Math.max(0, grid.content-height - grid.visible-height));
+    }
+    // how far the pointer is from where it was pressed, scrolling included
+    function dragged-dy() -> length {
+        return root.drag-dy + root.drag-scroll0 - grid.content-y;
+    }
+    // a move: `dy` from the press in the grid's content (so it already holds the scrolling so far)
+    function track(dy: length) {
+        root.drag-dy = dy - root.drag-scroll0 + grid.content-y;
+    }
+    // a drag in the grid began
+    function start-drag(mode: int) {
+        root.drag-mode = mode;
+        root.drag-scroll0 = grid.content-y;
+    }
+    // after a move or a scroll: the box's new minutes, or the new range's end
+    function follow() {
+        if (root.drag-mode == 1 || root.drag-mode == 2) {
+            root.drag-min = root.snap-min(root.dragged-dy());
+        } else if (root.drag-mode == 3) {
+            root.sel-b = Math.clamp(Math.round((root.sel-press-y + root.dragged-dy()) / root.hour-height * 4) / 4, 0, 24);
+        }
+    }
 
     // a vertical distance in 15-minute steps
     function snap-min(dy: length) -> int {
@@ -99,6 +141,21 @@ export component TimeGrid {
         root.drag-index = -1;
         root.drag-days = 0;
         root.drag-min = 0;
+    }
+
+    // a drag with the pointer near the grid's top or bottom edge scrolls it, faster nearer the edge
+    Timer {
+        interval: 30ms;
+        running: root.drag-mode >= 1 && root.drag-mode <= 3
+            && (root.pointer-vy < root.edge || root.pointer-vy > grid.visible-height - root.edge);
+        triggered => {
+            if (root.pointer-vy < root.edge) {
+                root.scroll-to(-grid.content-y - Math.max(2px, (root.edge - root.pointer-vy) / 2));
+            } else {
+                root.scroll-to(-grid.content-y + Math.max(2px, (root.pointer-vy - grid.visible-height + root.edge) / 2));
+            }
+            root.follow();
+        }
     }
 
     VerticalLayout {
@@ -209,7 +266,7 @@ export component TimeGrid {
             vertical-stretch: 1;
             content-width: self.visible-width;
             content-height: 24 * root.hour-height;
-            init => { self.content-y = -7 * root.hour-height; }
+            init => { root.scroll-to-now(); }
 
             for d[i] in root.days: Rectangle {
                 x: root.gutter + i * root.col-w;
@@ -250,12 +307,15 @@ export component TimeGrid {
                 moved => {
                     if (self.pressed && self.pressed-x > root.gutter) {
                         if (root.drag-mode == 0 && Math.abs(self.mouse-y - self.pressed-y) > root.threshold) {
-                            root.drag-mode = 3;
+                            root.start-drag(3);
                             root.sel-day = Math.clamp(floor((self.pressed-x - root.gutter) / root.col-w), 0, root.days.length - 1);
                             root.sel-a = floor(self.pressed-y / root.hour-height * 4) / 4;
+                            root.sel-press-y = self.pressed-y;
                         }
                         if (root.drag-mode == 3) {
-                            root.sel-b = Math.clamp(Math.round(self.mouse-y / root.hour-height * 4) / 4, 0, 24);
+                            root.track(self.mouse-y - self.pressed-y);
+                            root.pointer-vy = self.mouse-y + grid.content-y;
+                            root.follow();
                         }
                     }
                 }
@@ -340,12 +400,14 @@ export component TimeGrid {
                         if (e.editable && self.pressed) {
                             if (root.drag-mode == 0 && (Math.abs(self.mouse-x - self.pressed-x) > root.threshold
                                     || Math.abs(self.mouse-y - self.pressed-y) > root.threshold)) {
-                                root.drag-mode = 1;
+                                root.start-drag(1);
                                 root.drag-index = i;
                             }
                             if (box.dragged) {
                                 root.drag-days = root.snap-days(self.mouse-x - self.pressed-x, e.day);
-                                root.drag-min = root.snap-min(self.mouse-y - self.pressed-y);
+                                root.track(self.mouse-y - self.pressed-y);
+                                root.pointer-vy = box.y + self.mouse-y + grid.content-y;
+                                root.follow();
                             }
                         }
                     }
@@ -372,11 +434,13 @@ export component TimeGrid {
                     moved => {
                         if (self.pressed) {
                             if (root.drag-mode == 0 && Math.abs(self.mouse-y - self.pressed-y) > 2px) {
-                                root.drag-mode = 2;
+                                root.start-drag(2);
                                 root.drag-index = i;
                             }
                             if (box.dragged) {
-                                root.drag-min = root.snap-min(self.mouse-y - self.pressed-y);
+                                root.track(self.mouse-y - self.pressed-y);
+                                root.pointer-vy = box.y + self.y + self.mouse-y + grid.content-y;
+                                root.follow();
                             }
                         }
                     }

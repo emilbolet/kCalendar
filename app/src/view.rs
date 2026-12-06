@@ -23,6 +23,24 @@ impl View {
         }
     }
 
+    /// The name kept in the settings.
+    pub fn name(self) -> &'static str {
+        match self {
+            View::Day => "day",
+            View::WorkWeek => "work-week",
+            View::Week => "week",
+            View::Month => "month",
+        }
+    }
+
+    /// Back from `name()`; anything else is the week view.
+    pub fn from_name(name: &str) -> View {
+        [View::Day, View::WorkWeek, View::Month]
+            .into_iter()
+            .find(|v| v.name() == name)
+            .unwrap_or(View::Week)
+    }
+
     pub fn from_index(i: i32) -> View {
         match i {
             0 => View::Day,
@@ -135,6 +153,16 @@ mod tests {
             nav(View::Month, d(2027, 2, 14)).range(),
             (d(2027, 2, 1), 42)
         );
+    }
+
+    #[test]
+    fn names_round_trip() {
+        for v in [View::Day, View::WorkWeek, View::Week, View::Month] {
+            assert_eq!(View::from_name(v.name()), v);
+            assert_eq!(View::from_index(v.index()), v);
+        }
+        assert_eq!(View::from_name(""), View::Week);
+        assert_eq!(View::from_name("year"), View::Week);
     }
 
     #[test]

@@ -19,6 +19,8 @@ pub struct Settings {
     pub keep_running: bool,
     /// Calendars not shown (ids). Their events are still synced.
     pub hidden_calendars: Vec<i64>,
+    /// The view shown last ("day", "work-week", "week", "month"), shown again at the next start.
+    pub view: String,
 }
 
 impl Default for Settings {
@@ -28,6 +30,7 @@ impl Default for Settings {
             sync_minutes: 5,
             keep_running: true,
             hidden_calendars: Vec::new(),
+            view: "week".into(),
         }
     }
 }
@@ -103,6 +106,7 @@ mod tests {
         let path = Settings::file(&dir.path().join("sub"));
         let mut s = Settings {
             default_reminder: 30,
+            view: "month".into(),
             ..Default::default()
         };
         s.set_hidden(7, true);
