@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.2.0)
+## 0.2.0 (2026-12-06)
 
 - Released on GitHub: .deb and AppImage for Linux (x86_64 and arm64), a zip for Windows (x64) and a
   dmg with a universal app for macOS, built by a workflow when a version is tagged.
