@@ -16,6 +16,7 @@ make run        # against the REAL account: needs KCALENDAR_TOKEN
 make lint       # rustfmt --check + clippy -D warnings (CI runs both)
 make release    # optimised build
 make deb        # .deb in target/debian/ (cargo-deb, metadata in app/Cargo.toml)
+make appimage   # AppImage in target/appimage/ (packaging/linux/appimage.sh; downloads appimagetool)
 make dev-deps   # apt packages for building Slint on Linux (asks for sudo)
 ```
 
@@ -78,7 +79,13 @@ app/                kcalendar: the Slint UI
   src/autostart.rs  start at login with --background (.desktop / LaunchAgent / Run key via reg.exe)
   src/notify.rs     reminder notifications (notify-rust); Linux: Join kMeet / click opens the day
   src/main.rs       wiring: Store + SyncEngine (started / switched / stopped by the token) + AppWindow callbacks
-packaging/linux/  kcalendar.desktop (named like the window class, so docks match it)
+packaging/linux/  kcalendar.desktop (named like the window class, so docks match it), appimage.sh, kcalendar.png
+packaging/macos/  dmg.sh (universal .app via lipo, ad-hoc signed, in a dmg), Info.plist, kcalendar.icns
+packaging/windows/  kcalendar.ico (embedded in the exe by app/build.rs via winresource)
+packaging/release-notes-install.md  appended to every GitHub release's notes
+tools/make-icons.py  .ico / .icns / .png from app/ui/kcalendar.svg (inkscape + Pillow); rerun after changing it
+tools/release-notes.sh  a version's CHANGELOG section (the release notes); fails when there is none
+.github/workflows/  ci.yml (push / PR, 3 OSes), release.yml (tag vX.Y.Z: CI, then packages, then the release)
 tools/mock_server.py  fake Infomaniak API (Python + dateutil), copied from the Python repo
 docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 ```
@@ -131,6 +138,13 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
   without touching the real desktop: Xvfb on its own display, `dbus-run-session`, a scratch
   `XDG_CONFIG_HOME` and `KCALENDAR_DATA_DIR` (no tray icon, notification or autostart file escapes).
 
+## Releasing
+
+Bump `[workspace.package] version` in Cargo.toml and rename the CHANGELOG's "## Unreleased (X.Y.Z)"
+heading to "## X.Y.Z (date)" in one "Release X.Y.Z" commit; then `git tag -a vX.Y.Z`, push main and
+the tag. release.yml refuses a tag that doesn't match Cargo.toml or has no CHANGELOG section. Linux
+packages are built on Ubuntu 22.04 (glibc 2.35): don't move them to a newer runner without reason.
+
 ## Gotchas
 
 - The app was called Calendula (like the Python app) until 2026-12-05; it is kCalendar now, an
@@ -158,4 +172,5 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 2. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
    the details card; Windows/macOS notifications have no buttons yet.
 3. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
-4. Packaging: Windows installer, macOS .app (signing/notarisation). The .deb is done (`make deb`).
+4. Packaging: Windows installer + code signing, macOS signing/notarisation, Flatpak. Done: GitHub
+   releases (release.yml) with .deb + AppImage (x86_64, arm64), Windows zip, unsigned macOS dmg.

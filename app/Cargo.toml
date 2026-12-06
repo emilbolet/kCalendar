@@ -27,6 +27,10 @@ ksni.workspace = true
 [build-dependencies]
 slint-build.workspace = true
 
+# The .exe's icon and version info (app/build.rs).
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
 # `make deb` (cargo-deb). Depends: $auto (dpkg-shlibdeps) finds only linked libraries; winit and the
 # GL renderer load X11 / Wayland / xkbcommon / GL at runtime, so those are listed.
 [package.metadata.deb]

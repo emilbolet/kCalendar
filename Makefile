@@ -1,10 +1,10 @@
 MOCKDIR := target/mock-home
 PORT ?= 8765
 
-.PHONY: help test run run-mock lint fmt release deb mock dev-deps clean
+.PHONY: help test run run-mock lint fmt release deb appimage mock dev-deps clean
 
 help:
-	@echo "make test | run | run-mock | mock | lint | fmt | release | deb | dev-deps | clean"
+	@echo "make test | run | run-mock | mock | lint | fmt | release | deb | appimage | dev-deps | clean"
 
 test:
 	cargo test --workspace
@@ -38,6 +38,11 @@ release:
 # Debian/Ubuntu/Mint package in target/debian/ (needs: cargo install cargo-deb).
 deb: release
 	cargo deb -p kcalendar --no-build
+
+# AppImage in target/appimage/ for any distribution (downloads appimagetool the first time).
+# Releases build it on Ubuntu 22.04: a local build needs this machine's glibc or newer.
+appimage: release
+	packaging/linux/appimage.sh
 
 # Linux build dependencies for Slint (winit + femtovg) and the mock server.
 dev-deps:

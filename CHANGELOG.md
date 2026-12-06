@@ -2,6 +2,8 @@
 
 ## Unreleased (0.2.0)
 
+- Released on GitHub: .deb and AppImage for Linux (x86_64 and arm64), a zip for Windows (x64) and a
+  dmg with a universal app for macOS, built by a workflow when a version is tagged.
 - Named kCalendar (it was a rewrite of Calendula). Unofficial: not made by Infomaniak. Its own data
   folder (`kcalendar`) and keyring entry: connect once with your token.
 - New start in Rust with a Slint UI, for Linux, Windows and macOS.

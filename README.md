@@ -5,8 +5,22 @@ Written in Rust with a [Slint](https://slint.dev) UI.
 
 Unofficial: not made or endorsed by Infomaniak.
 
-> A rewrite in Rust of the Python app Calendula. Views, editing, reminders, participants and kMeet
-> work; packaging is next (see the roadmap in `CLAUDE.md`).
+> A rewrite in Rust of the Python app Calendula. Views, editing, reminders, participants, kMeet and
+> tasks work; see the roadmap in `CLAUDE.md` for what is next.
+
+## Download
+
+Packages are on the [releases page](https://github.com/emilbolet/kCalendar/releases):
+
+| System | File |
+|---|---|
+| Debian, Ubuntu, Mint | `kcalendar_*_amd64.deb` or `_arm64.deb`: `sudo apt install ./kcalendar_*.deb` |
+| Any other Linux | `kCalendar-*-x86_64.AppImage` or `-aarch64.AppImage`: make it executable, start it |
+| Windows 10/11 | `kCalendar-*-windows-x64.zip`: unpack, start `kcalendar.exe` |
+| macOS 11 or later | `kCalendar-*-macos-universal.dmg`: drag kCalendar to Applications |
+
+Windows and macOS builds are not signed, so the system asks once before starting them (see the
+release notes). There is no tray icon there yet: closing the window quits kCalendar.
 
 ## Build
 
@@ -23,7 +37,7 @@ make test       # tests, no network
 make run-mock   # try it with demo data from a fake server
 ```
 
-## Install on Debian, Ubuntu or Mint
+## Build a package yourself (Debian, Ubuntu or Mint)
 
 ```sh
 cargo install cargo-deb   # once
@@ -32,6 +46,7 @@ sudo apt install ./target/debian/kcalendar_*.deb
 ```
 
 kCalendar is then in the menu (Office). Its tray icon has "Start at login".
+`make appimage` builds an AppImage instead (in `target/appimage/`).
 
 ## Use with your account
 

@@ -19,7 +19,17 @@ pub const BACKGROUND_ARG: &str = "--background";
 /// This program, started in the background.
 fn command() -> Result<Vec<String>> {
     let exe = std::env::current_exe().context("cannot find this program's path")?;
+    let exe = program(exe, std::env::var_os("APPIMAGE").map(PathBuf::from));
     Ok(vec![exe.display().to_string(), BACKGROUND_ARG.to_string()])
+}
+
+/// The file to start at login. In an AppImage the running binary sits in a mount that is gone after
+/// a reboot; the runtime puts the AppImage file itself in `$APPIMAGE`.
+fn program(current_exe: PathBuf, appimage: Option<PathBuf>) -> PathBuf {
+    match appimage {
+        Some(file) if cfg!(target_os = "linux") && file.is_absolute() => file,
+        _ => current_exe,
+    }
 }
 
 pub fn is_enabled() -> bool {
@@ -209,5 +219,15 @@ mod tests {
             desktop_file(Path::new("/x")),
             PathBuf::from("/x/autostart/kcalendar.desktop")
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_appimage_starts_itself_not_its_mount() {
+        let mounted = PathBuf::from("/tmp/.mount_kCalenAbc/usr/bin/kcalendar");
+        let file = PathBuf::from("/home/me/Apps/kCalendar-x86_64.AppImage");
+        assert_eq!(program(mounted.clone(), Some(file.clone())), file);
+        assert_eq!(program(mounted.clone(), None), mounted);
+        assert_eq!(program(mounted.clone(), Some("relative".into())), mounted);
     }
 }
