@@ -15,6 +15,7 @@ mod preferences;
 mod task_window;
 mod tasks;
 mod tray;
+mod update;
 mod view;
 mod week;
 
@@ -1174,6 +1175,9 @@ fn main() -> Result<()> {
         move || check(),
     );
 
+    // new versions: the notice in the status line, checks while the preference is on
+    let (updates, _update_timer) = update::Updates::start(&ui, store.clone(), settings.clone());
+
     // Tray, later starts and closing the window. kCalendar runs on with its window closed (for
     // reminders) where it can be found again: a tray icon, or on Linux by starting it again.
     // `tray` lives until main returns: dropping it removes the icon.
@@ -1189,6 +1193,8 @@ fn main() -> Result<()> {
                 if let Some(engine) = engine.borrow().as_ref() {
                     engine.set_interval(sync_interval(&settings.borrow()));
                 }
+                updates.refresh();
+                updates.check();
                 if let Some(tray) = tray.as_ref() {
                     tray.refresh();
                 }

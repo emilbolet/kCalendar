@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Tells you about new versions: once a day kCalendar asks GitHub for the latest release and shows
+  "kCalendar X is available" in the status line (Download, What's new, ✕ to hide it for that
+  version), plus one notification. The download fits how kCalendar was installed (.deb, AppImage,
+  Windows zip, macOS dmg). Off in Preferences: "Tell me about new versions".
+
 ## 0.2.0 (2026-12-06)
 
 - Released on GitHub: .deb and AppImage for Linux (x86_64 and arm64), a zip for Windows (x64) and a

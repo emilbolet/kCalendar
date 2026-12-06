@@ -76,6 +76,7 @@ class FakeInfomaniak:
         ]
         self.events = {}
         self.deleted = {}
+        self.latest_release = "9.9.9"   # GitHub's latest kCalendar release, see /_github/releases/latest
         self.next_id = 5000
         self.clock = 0
         self.contacts = [{"id": 7, "name": "Anna Jensen", "emails": ["anna@example.com"]},
@@ -226,6 +227,17 @@ def make_handler(fake):
             return json.loads(self.rfile.read(n)) if n else {}
 
         def _handle(self, method):
+            if self.path == "/_github/releases/latest":
+                # GitHub's latest release (KCALENDAR_UPDATE_URL), no token: always a newer one
+                v = fake.latest_release
+                files = [f"kcalendar_{v}-1_amd64.deb", f"kcalendar_{v}-1_arm64.deb",
+                         f"kCalendar-{v}-x86_64.AppImage", f"kCalendar-{v}-aarch64.AppImage",
+                         f"kCalendar-{v}-windows-x64.zip", f"kCalendar-{v}-macos-universal.dmg", "SHA256SUMS"]
+                base = f"https://github.com/emilbolet/kCalendar/releases/download/v{v}"
+                return self._send(200, {
+                    "tag_name": f"v{v}", "html_url": f"https://github.com/emilbolet/kCalendar/releases/tag/v{v}",
+                    "draft": False, "prerelease": False,
+                    "assets": [{"name": f, "browser_download_url": f"{base}/{f}"} for f in files]})
             auth = self.headers.get("Authorization")
             # NO_KMEET_TOKEN: a token without the kmeet scope (403 on /1/kmeet/rooms only)
             if auth not in (f"Bearer {TOKEN}", f"Bearer {NO_KMEET_TOKEN}"):

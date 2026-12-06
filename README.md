@@ -76,6 +76,9 @@ with the API's answers, titles, names, places and e-mail addresses removed, for 
 | Preferences | **Preferences…** in the status line or Ctrl+, |
 | Quit | Ctrl+Q or the tray icon's Quit (closing the window keeps it running for reminders) |
 
+Once a day kCalendar asks GitHub whether there is a newer version and says so in the status line.
+Nothing is installed by itself. Turn it off in Preferences ("Tell me about new versions").
+
 A change Infomaniak refuses is outlined in red; its details say why and offer **Discard my change**.
 
 ## License

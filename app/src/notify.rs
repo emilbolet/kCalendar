@@ -71,3 +71,42 @@ fn show_blocking(due: &Due, _ui: slint::Weak<AppWindow>) -> Result<(), notify_ru
     n.body(&due.body);
     n.show().map(|_| ())
 }
+
+/// "kCalendar X is available", once per version (`update.rs` keeps track). On Linux a
+/// Download button opens `download`.
+pub fn new_version(version: &str, download: &str) {
+    let (version, download) = (version.to_string(), download.to_string());
+    let spawned = std::thread::Builder::new()
+        .name("notification".into())
+        .spawn(move || {
+            let mut n = notify_rust::Notification::new();
+            n.appname("kCalendar")
+                .summary(&format!("kCalendar {version} is available"))
+                .body("Download it from the link in kCalendar's status line.")
+                .icon("x-office-calendar");
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                n.action("download", "Download");
+                match n.show() {
+                    Ok(handle) => handle.wait_for_action(|action| {
+                        if action == "download" {
+                            if let Err(e) = open::that_detached(&download) {
+                                log::error!("cannot open {download}: {e}");
+                            }
+                        }
+                    }),
+                    Err(e) => log::warn!("cannot show the new-version notification: {e}"),
+                }
+            }
+            #[cfg(not(all(unix, not(target_os = "macos"))))]
+            {
+                let _ = &download;
+                if let Err(e) = n.show() {
+                    log::warn!("cannot show the new-version notification: {e}");
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        log::warn!("cannot start a notification thread: {e}");
+    }
+}

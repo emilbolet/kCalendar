@@ -74,6 +74,7 @@ impl Preferences {
         w.set_keep_running(s.keep_running && self.can_keep_running);
         w.set_can_keep_running(self.can_keep_running);
         w.set_start_at_login(crate::autostart::is_enabled());
+        w.set_check_updates(s.check_updates);
         w.set_error("".into());
         w.show()?;
         Ok(())
@@ -134,6 +135,14 @@ impl Preferences {
                     }
                 }
                 (this.on_change)();
+            }
+        });
+        w.on_check_updates_changed({
+            let (weak, this) = (w.as_weak(), self.clone());
+            move || {
+                let Some(w) = weak.upgrade() else { return };
+                let on = w.get_check_updates();
+                this.change(|s| s.check_updates = on);
             }
         });
         w.on_account({

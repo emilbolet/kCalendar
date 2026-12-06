@@ -32,7 +32,9 @@ core/               kcalendar-core: no UI, testable headless
   src/reminders.rs  due(): which reminders to show now (default from the preferences, 10 min unless changed;
                     none for all-day), unit-tested
   src/settings.rs   preferences as settings.json in the config folder (default reminder, sync minutes, keep
-                    running, hidden calendars, last view); missing fields take defaults
+                    running, hidden calendars, last view, check for updates); missing fields take defaults
+  src/update.rs     newer release on GitHub (KCALENDAR_UPDATE_URL, the mock's /_github/releases/latest), the
+                    download for this installation (AppImage / .deb / zip / dmg by release.yml's names), due()
   src/probe.rs      `--probe`: the API's answers anonymised (redact()), written to ~/kcalendar-probe.json
   src/task.rs       Task (the calendar's to-dos: `type: "todo"`), from_api / to_api (a PUT needs start/end +
                     zones), set_done (progress follows), merge()
@@ -77,7 +79,9 @@ app/                kcalendar: the Slint UI
   src/tray.rs       tray icon (Linux: ksni StatusNotifierItem): Open, New event, Sync now, Start at login, Quit
   src/instance.rs   one instance per data folder (interprocess local socket); a second start shows the first
   src/autostart.rs  start at login with --background (.desktop / LaunchAgent / Run key via reg.exe)
-  src/notify.rs     reminder notifications (notify-rust); Linux: Join kMeet / click opens the day
+  src/notify.rs     reminder notifications (notify-rust); Linux: Join kMeet / click opens the day; new version
+  src/update.rs     the "new version" notice in the status line: hourly timer, asks GitHub once a day on a
+                    thread, answer kept in the store's meta (shown at once next start), dismiss per version
   src/main.rs       wiring: Store + SyncEngine (started / switched / stopped by the token) + AppWindow callbacks
 packaging/linux/  kcalendar.desktop (named like the window class, so docks match it), appimage.sh, kcalendar.png
 packaging/macos/  dmg.sh (universal .app via lipo, ad-hoc signed, in a dmg), Info.plist, kcalendar.icns
@@ -93,7 +97,8 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 ## Architecture rules
 
 - **Local first.** The UI reads and writes only `Store`. It never calls the API (the account window's
-  token check is the one exception, on its own thread). A change = `store.save_local(...)` + `engine.request()`.
+  token check is the one exception, on its own thread). The update check asks GitHub, not Infomaniak,
+  on its own thread, only while its preference is on. A change = `store.save_local(...)` + `engine.request()`.
 - **Store::revision** goes up on every write; cache view data on it.
 - **Threads:** the sync engine runs on its own thread and reports only through its callback. That callback
   must hop to the UI thread with `Weak::upgrade_in_event_loop` / `slint::invoke_from_event_loop`. Never
@@ -173,5 +178,7 @@ packages are built on Ubuntu 22.04 (glibc 2.35): don't move them to a newer runn
 2. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
    the details card; Windows/macOS notifications have no buttons yet.
 3. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
-4. Packaging: Windows installer + code signing, macOS signing/notarisation, Flatpak. Done: GitHub
+4. Updates: the app replaces itself (AppImage, Windows, macOS) from a signed download (minisign key
+   in the app); an APT repository for the .deb. The check and notice are done (update.rs).
+5. Packaging: Windows installer + code signing, macOS signing/notarisation, Flatpak. Done: GitHub
    releases (release.yml) with .deb + AppImage (x86_64, arm64), Windows zip, unsigned macOS dmg.

@@ -67,6 +67,12 @@ export component AppWindow inherits Window {
     in property <string> banner;
     callback account();
     callback preferences();
+    // a newer kCalendar (app/src/update.rs): its version, "" when there is none to show
+    in property <string> update-version;
+    callback update-download();
+    callback update-notes();
+    callback update-dismiss();
+    callback update-refresh();
     // the sidebar's calendars; a tick shows or hides one (index, shown)
     in property <[CalendarRow]> calendars;
     callback calendar-toggled(int, bool);
@@ -445,6 +451,47 @@ export component AppWindow inherits Window {
                     overflow: elide;
                     horizontal-stretch: 1;
                     vertical-alignment: center;
+                }
+                if root.update-version != "": HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "kCalendar " + root.update-version + " is available:";
+                        font-size: 12px;
+                        color: Palette.foreground;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "Download";
+                        font-size: 12px;
+                        color: Palette.accent-background;
+                        vertical-alignment: center;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.update-download(); }
+                        }
+                    }
+                    Text {
+                        text: "What’s new";
+                        font-size: 12px;
+                        color: Palette.accent-background;
+                        vertical-alignment: center;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.update-notes(); }
+                        }
+                    }
+                    Text {
+                        text: "✕";
+                        font-size: 11px;
+                        color: Palette.foreground;
+                        opacity: 0.6;
+                        vertical-alignment: center;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.update-dismiss(); }
+                        }
+                    }
+                    Rectangle { width: 12px; }
                 }
                 Text {
                     text: "Preferences…";

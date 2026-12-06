@@ -18,6 +18,7 @@ run-mock:
 	@mkdir -p $(MOCKDIR)
 	@python3 tools/mock_server.py $(PORT) & echo $$! > target/mock.pid; sleep 1; \
 	KCALENDAR_DATA_DIR=$(CURDIR)/$(MOCKDIR)/data KCALENDAR_API_BASE=http://127.0.0.1:$(PORT) \
+	KCALENDAR_UPDATE_URL=http://127.0.0.1:$(PORT)/_github/releases/latest \
 	KCALENDAR_TOKEN=test-token cargo run -p kcalendar; \
 	kill `cat target/mock.pid` 2>/dev/null; rm -f target/mock.pid
 

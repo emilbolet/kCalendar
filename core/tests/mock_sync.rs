@@ -964,3 +964,22 @@ fn tasks_both_ways() {
     assert_eq!(titles(&fresh), titles(&store));
     assert_eq!(fresh.tasks().unwrap().len(), 5);
 }
+
+#[test]
+fn update_check_reads_the_latest_release() {
+    use kcalendar_core::update::{self, Install};
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let release = update::fetch(&format!("{}/_github/releases/latest", mock.url)).unwrap();
+    assert_eq!(release.version, "9.9.9");
+    assert!(update::is_newer(&release.version, kcalendar_core::VERSION));
+    let a = update::available(&release, Install::Deb, "x86_64");
+    assert!(
+        a.download.ends_with("/kcalendar_9.9.9-1_amd64.deb"),
+        "{a:?}"
+    );
+    assert!(a.page.ends_with("/tag/v9.9.9"));
+    assert!(update::fetch(&format!("{}/_github/nothing", mock.url)).is_err());
+}

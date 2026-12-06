@@ -23,6 +23,8 @@ pub struct Settings {
     pub view: String,
     /// Done tasks are listed (and shown on their due day) too.
     pub show_done_tasks: bool,
+    /// Ask GitHub once a day whether there is a newer kCalendar (`update`).
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -34,6 +36,7 @@ impl Default for Settings {
             hidden_calendars: Vec::new(),
             view: "week".into(),
             show_done_tasks: false,
+            check_updates: true,
         }
     }
 }
