@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.7.0)
+## 0.7.0 (2026-12-07)
 
 - Windows: an installer (`kCalendar-*-windows-x64-setup.exe`). It installs kCalendar for you alone,
   without asking for admin rights, adds it to the Start menu (a desktop icon if you like) and to
