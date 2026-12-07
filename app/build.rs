@@ -10,6 +10,7 @@ fn windows_resources() {
     let mut res = winresource::WindowsResource::new();
     res.set_icon("../packaging/windows/kcalendar.ico")
         .set("ProductName", "kCalendar")
+        .set("CompanyName", "Bolet.io")
         .set(
             "FileDescription",
             "kCalendar (unofficial calendar for Infomaniak kSuite)",

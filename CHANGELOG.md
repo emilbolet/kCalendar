@@ -8,6 +8,7 @@
   "Windows PowerShell".
 - Windows: symbols the system font lacks (repeat, task and close marks) no longer show as empty
   boxes.
+- Windows: kcalendar.exe's file properties name its company, Bolet.io.
 
 ## 0.4.0 (2026-12-07)
 
