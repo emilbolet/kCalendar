@@ -23,7 +23,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: v
         name: Tag, Cargo.toml and CHANGELOG.md agree
         run: |
@@ -53,7 +53,7 @@ jobs:
             test: true
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
@@ -76,7 +76,7 @@ jobs:
       - name: Collect
         # One flat folder: the release job lists the downloaded files with dist/*.
         run: mkdir -p target/dist && cp target/debian/*.deb target/appimage/*.AppImage target/dist/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-${{ matrix.runner }}
           path: target/dist/*
@@ -86,7 +86,7 @@ jobs:
     needs: [check, ci]
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
@@ -98,7 +98,7 @@ jobs:
           New-Item -ItemType Directory -Force $dir | Out-Null
           Copy-Item target/release/kcalendar.exe, README.md, LICENSE $dir
           Compress-Archive -Path $dir -DestinationPath "target/zip/kCalendar-${{ needs.check.outputs.version }}-windows-x64.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: target/zip/*.zip
@@ -108,14 +108,14 @@ jobs:
     needs: [check, ci]
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - name: Build the dmg
         run: packaging/macos/dmg.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: target/macos/*.dmg
@@ -128,8 +128,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -184,7 +184,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}apt/
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: The last three releases' .debs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -207,9 +207,9 @@ jobs:
           # the key in the .deb must be the one that signs
           gpgv --keyring "$PWD/packaging/linux/apt/kcalendar-archive-keyring.gpg" site/apt/dists/stable/InRelease
           printf '<!DOCTYPE html><meta http-equiv="refresh" content="0; url=apt/">\n' > site/index.html
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: site
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
