@@ -117,16 +117,20 @@ pub enum Install {
     AppImage,
     Deb,
     WindowsZip,
+    /// By the installer (packaging/windows/kcalendar.iss): its uninstaller is next to the exe.
+    WindowsSetup,
     MacApp,
     /// Built from source or unknown: the release page.
     Other,
 }
 
-/// `os` / `arch` as in `std::env::consts`; `appimage`: `$APPIMAGE` is set.
+/// `os` / `arch` as in `std::env::consts`; `appimage`: `$APPIMAGE` is set. On Windows the
+/// installer's uninstaller next to `exe` tells an installed copy from one unpacked from the zip.
 pub fn install_kind(os: &str, appimage: bool, exe: &Path) -> Install {
     match os {
         "linux" if appimage => Install::AppImage,
         "linux" if exe.starts_with("/usr/") => Install::Deb,
+        "windows" if exe.with_file_name("unins000.exe").is_file() => Install::WindowsSetup,
         "windows" => Install::WindowsZip,
         "macos" if exe.to_string_lossy().contains(".app/Contents/MacOS/") => Install::MacApp,
         _ => Install::Other,
@@ -146,6 +150,7 @@ pub fn asset_for<'a>(release: &'a Release, install: Install, arch: &str) -> Opti
             name.ends_with(&format!("_{deb_arch}.deb"))
         }
         Install::WindowsZip => name.ends_with("-windows-x64.zip"),
+        Install::WindowsSetup => name.ends_with("-windows-x64-setup.exe"),
         Install::MacApp => name.ends_with("-macos-universal.dmg"),
         Install::Other => false,
     };
@@ -200,6 +205,7 @@ mod tests {
             "kCalendar-0.3.0-x86_64.AppImage",
             "kCalendar-0.3.0-aarch64.AppImage",
             "kCalendar-0.3.0-windows-x64.zip",
+            "kCalendar-0.3.0-windows-x64-setup.exe",
             "kCalendar-0.3.0-macos-universal.dmg",
             "SHA256SUMS",
         ];
@@ -269,6 +275,15 @@ mod tests {
             kind("windows", false, "C:\\Apps\\kCalendar\\kcalendar.exe"),
             Install::WindowsZip
         );
+        // installed: the uninstaller is next to it
+        let dir = std::env::temp_dir().join(format!("kcal-install-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("unins000.exe"), b"").unwrap();
+        assert_eq!(
+            install_kind("windows", false, &dir.join("kcalendar.exe")),
+            Install::WindowsSetup
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
             kind(
                 "macos",
@@ -300,6 +315,10 @@ mod tests {
         assert_eq!(
             file(Install::WindowsZip, "x86_64"),
             Some("kCalendar-0.3.0-windows-x64.zip")
+        );
+        assert_eq!(
+            file(Install::WindowsSetup, "x86_64"),
+            Some("kCalendar-0.3.0-windows-x64-setup.exe")
         );
         assert_eq!(
             file(Install::MacApp, "aarch64"),

@@ -35,10 +35,12 @@ core/               kcalendar-core: no UI, testable headless
   src/settings.rs   preferences as settings.json in the config folder (sync minutes, keep running, hidden
                     calendars, last view, check for updates); missing fields take defaults, unknown ones ignored
   src/update.rs     newer release on GitHub (KCALENDAR_UPDATE_URL, the mock's /_github/releases/latest), the
-                    download for this installation (AppImage / .deb / zip / dmg by release.yml's names), due()
+                    download for this installation (AppImage / .deb / zip / setup.exe (unins000.exe next to
+                    the exe) / dmg by release.yml's names), due()
   src/selfupdate.rs "Update now": plan() (file + .minisig), verify() against packaging/minisign.pub (trusted
                     comment `kcalendar-release <file>`), install: AppImage over $APPIMAGE, kcalendar.exe from the
-                    zip (running exe renamed .old, removed next start), .app from the dmg (hdiutil + ditto)
+                    zip (running exe renamed .old, removed next start), the setup.exe run with /VERYSILENT,
+                    .app from the dmg (hdiutil + ditto)
   src/probe.rs      `--probe`: the API's answers anonymised (redact()), written to ~/kcalendar-probe.json
   src/task.rs       Task (the calendar's to-dos: `type: "todo"`), from_api / to_api (a PUT needs start/end +
                     zones), set_done (progress follows), merge()
@@ -94,7 +96,10 @@ app/                kcalendar: the Slint UI
   src/main.rs       wiring: Store + SyncEngine (started / switched / stopped by the token) + AppWindow callbacks
 packaging/linux/  kcalendar.desktop (named like the window class, so docks match it), appimage.sh, kcalendar.png
 packaging/macos/  dmg.sh (universal .app via lipo, ad-hoc signed, in a dmg), Info.plist, kcalendar.icns
-packaging/windows/  kcalendar.ico (embedded in the exe by app/build.rs via winresource)
+packaging/windows/  kcalendar.ico (embedded in the exe by app/build.rs via winresource), kcalendar.iss (Inno
+                    Setup installer: per user, %LOCALAPPDATA%\Programs\kCalendar, AppId fixed, moves a running
+                    exe aside; uninstall removes this copy's Run value + AUMID key); release.yml builds it,
+                    installs it silently over a running copy and uninstalls it
 packaging/release-notes-install.md  appended to every GitHub release's notes
 packaging/minisign.pub  the release signing key's public half, built into the app (a comment = no key yet)
 packaging/linux/apt/  the APT repository: build-repo.sh (apt-ftparchive + gpg), kcalendar.sources and the
@@ -225,5 +230,7 @@ packages are built on Ubuntu 22.04 (glibc 2.35): don't move them to a newer runn
    + notice, Update now, the APT repository (0.4.0 → 0.5.0 through it on Linux Mint).
 4. Reminders: editing the account's default reminders (only read; the web saves them with
    `PUT /api/user/preference`, untried) and the repeat (`snooze`) of e-mail reminders (kept, not editable).
-5. Packaging: Windows installer + code signing, macOS signing/notarisation, Flatpak. Done: GitHub
-   releases (release.yml) with .deb + AppImage (x86_64, arm64), Windows zip, unsigned macOS dmg.
+5. Packaging: Windows code signing, macOS signing/notarisation, Flatpak. Done: GitHub releases
+   (release.yml) with .deb + AppImage (x86_64, arm64), Windows installer (Inno Setup, unsigned) + zip,
+   unsigned macOS dmg. The installer is not built locally (no Inno Setup on Linux): try it with the
+   Release workflow's manual run.

@@ -3,8 +3,9 @@
 //! The app then starts the new one and quits.
 //!
 //!   AppImage  the new file replaces `$APPIMAGE` (same name, so "Start at login" keeps working)
-//!   Windows   kcalendar.exe from the zip; the running exe is renamed to kcalendar.exe.old first
+//!   Windows   zip: kcalendar.exe from it; the running exe is renamed to kcalendar.exe.old first
 //!             (Windows lets a running exe be renamed, not overwritten); removed at the next start
+//!             installer: the new one runs silently (it moves the running exe aside the same way)
 //!   macOS     kCalendar.app from the dmg (hdiutil + ditto) replaces the bundle
 //!   .deb      not here: /usr/bin belongs to root (the notice offers the download)
 //!
@@ -69,7 +70,7 @@ pub struct Plan {
 pub fn target(install: Install, exe: &Path, appimage: Option<&Path>) -> Option<PathBuf> {
     match install {
         Install::AppImage => appimage.map(Path::to_path_buf),
-        Install::WindowsZip => Some(exe.to_path_buf()),
+        Install::WindowsZip | Install::WindowsSetup => Some(exe.to_path_buf()),
         Install::MacApp => exe
             .ancestors()
             .find(|p| p.extension().is_some_and(|e| e == "app"))
@@ -136,6 +137,7 @@ pub fn run(plan: &Plan, pk: &PublicKey) -> Result<()> {
     match plan.install {
         Install::AppImage => install_appimage(&data, &plan.target),
         Install::WindowsZip => install_windows_zip(&data, &plan.target),
+        Install::WindowsSetup => run_windows_setup(&data, &plan.file),
         Install::MacApp => install_mac_dmg(&data, &plan.target),
         Install::Deb | Install::Other => bail!("this installation cannot update itself"),
     }
@@ -214,6 +216,27 @@ pub fn install_windows_zip(zip: &[u8], exe: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// Runs the verified installer `file` silently and waits for it. It installs where the last one did
+/// (same AppId) and starts nothing: `restart_command` does.
+pub fn run_windows_setup(data: &[u8], file: &str) -> Result<()> {
+    let dir = tempdir()?;
+    let setup = dir.join(file);
+    write_new(&setup, data, true)?;
+    let status = std::process::Command::new(&setup)
+        .args(SETUP_ARGS)
+        .status()
+        .with_context(|| format!("cannot start {}", setup.display()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let status = status?;
+    if !status.success() {
+        bail!("the installer failed ({status})");
+    }
+    Ok(())
+}
+
+/// Inno Setup without a window or questions, and never a reboot.
+pub const SETUP_ARGS: [&str; 4] = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"];
 
 /// Removes what an update left behind (the old exe on Windows). Call at the start.
 pub fn clean_up(exe: &Path) {
@@ -370,6 +393,8 @@ mod tests {
             "kCalendar-0.3.0-x86_64.AppImage.minisig",
             "kCalendar-0.3.0-windows-x64.zip",
             "kCalendar-0.3.0-windows-x64.zip.minisig",
+            "kCalendar-0.3.0-windows-x64-setup.exe",
+            "kCalendar-0.3.0-windows-x64-setup.exe.minisig",
             "kCalendar-0.3.0-macos-universal.dmg",
             "kcalendar_0.3.0-1_amd64.deb",
             "kcalendar_0.3.0-1_amd64.deb.minisig",
@@ -396,6 +421,15 @@ mod tests {
         .unwrap();
         assert_eq!(p.file, "kCalendar-0.3.0-x86_64.AppImage");
         assert!(p.signature_url.ends_with(".AppImage.minisig"));
+        let setup = plan(
+            &r,
+            Install::WindowsSetup,
+            "x86_64",
+            target(Install::WindowsSetup, Path::new("C:/k/kcalendar.exe"), None),
+        )
+        .unwrap();
+        assert_eq!(setup.file, "kCalendar-0.3.0-windows-x64-setup.exe");
+        assert_eq!(setup.target, PathBuf::from("C:/k/kcalendar.exe"));
         assert!(plan(
             &r,
             Install::WindowsZip,
@@ -533,5 +567,18 @@ mod tests {
             1,
             "nothing left over"
         );
+    }
+
+    /// The installer is run silently, waited for, and its failure reported (a script stands in).
+    #[cfg(unix)]
+    #[test]
+    fn the_installer_runs_silently() {
+        let out = std::env::temp_dir().join(format!("kcal-setup-args-{}", std::process::id()));
+        let script = format!("#!/bin/sh\necho \"$@\" > {}\n", out.display());
+        run_windows_setup(script.as_bytes(), "kCalendar-9.9.9-windows-x64-setup.exe").unwrap();
+        let args = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(args.trim(), SETUP_ARGS.join(" "));
+        let _ = std::fs::remove_file(&out);
+        assert!(run_windows_setup(b"#!/bin/sh\nexit 3\n", "setup.exe").is_err());
     }
 }

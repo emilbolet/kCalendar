@@ -16,7 +16,7 @@ Packages are on the [releases page](https://github.com/emilbolet/kCalendar/relea
 |---|---|
 | Debian, Ubuntu, Mint | `kcalendar_*_amd64.deb` or `_arm64.deb`: `sudo apt install ./kcalendar_*.deb` |
 | Any other Linux | `kCalendar-*-x86_64.AppImage` or `-aarch64.AppImage`: make it executable, start it |
-| Windows 10/11 | `kCalendar-*-windows-x64.zip`: unpack, start `kcalendar.exe` |
+| Windows 10/11 | `kCalendar-*-windows-x64-setup.exe`: installs for you (no admin needed), Start menu entry, uninstall in Settings → Apps. Or `-windows-x64.zip` to run it from a folder |
 | macOS 11 or later | `kCalendar-*-macos-universal.dmg`: drag kCalendar to Applications |
 
 The .deb adds kCalendar's [APT repository](https://emilbolet.github.io/kCalendar/apt/), so new
@@ -81,7 +81,7 @@ with the API's answers, titles, names, places and e-mail addresses removed, for 
 | Quit | Ctrl+Q or the tray icon's Quit (closing the window keeps it running for reminders) |
 
 Once a day kCalendar asks GitHub whether there is a newer version and says so in the status line.
-Nothing is installed by itself: from the AppImage, the Windows zip or the macOS dmg, **Update now**
+Nothing is installed by itself: from the AppImage, the Windows installer or zip, or the macOS dmg, **Update now**
 installs it (only if its signature matches the key built into kCalendar) and restarts. Turn it off in Preferences ("Tell me about new versions").
 
 A change Infomaniak refuses is outlined in red; its details say why and offer **Discard my change**.

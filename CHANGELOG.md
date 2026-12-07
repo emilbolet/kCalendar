@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased (0.7.0)
+
+- Windows: an installer (`kCalendar-*-windows-x64-setup.exe`). It installs kCalendar for you alone,
+  without asking for admin rights, adds it to the Start menu (a desktop icon if you like) and to
+  *Settings → Apps* with its version and publisher, and uninstalls cleanly ("Start at login" and the
+  notification registration go too; your calendar data and token stay). **Update now** in an
+  installed copy runs the next installer silently. The zip stays, for running from a folder.
+
 ## 0.6.0 (2026-12-07)
 
 - Reminders are saved in kSuite with the event, so the web app, phones and every computer running

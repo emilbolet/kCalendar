@@ -98,10 +98,50 @@ jobs:
           New-Item -ItemType Directory -Force $dir | Out-Null
           Copy-Item target/release/kcalendar.exe, README.md, LICENSE $dir
           Compress-Archive -Path $dir -DestinationPath "target/zip/kCalendar-${{ needs.check.outputs.version }}-windows-x64.zip"
+      - name: Installer
+        # Inno Setup 6 (packaging/windows/kcalendar.iss): from the runner image, else Chocolatey
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          & $iscc /Q "/DAppVersion=${{ needs.check.outputs.version }}" "/DExe=$PWD\target\release\kcalendar.exe" "/DOutDir=$PWD\target\zip" packaging\windows\kcalendar.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-ChildItem target/zip
+      - name: Try the installer
+        # silent install, the files where expected, the version in Apps; then the uninstaller
+        shell: pwsh
+        run: |
+          $setup = "target/zip/kCalendar-${{ needs.check.outputs.version }}-windows-x64-setup.exe"
+          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-" -Wait
+          $dir = "$env:LOCALAPPDATA\Programs\kCalendar"
+          foreach ($f in "kcalendar.exe", "unins000.exe") {
+            if (-not (Test-Path "$dir\$f")) { Write-Error "$f missing in $dir"; exit 1 }
+          }
+          $key = Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall |
+            Get-ItemProperty | Where-Object DisplayName -eq "kCalendar"
+          if ($key.DisplayVersion -ne "${{ needs.check.outputs.version }}" -or $key.Publisher -ne "Bolet.io") {
+            Write-Error "Apps entry: $($key.DisplayVersion) / $($key.Publisher)"; exit 1
+          }
+          # again over a running copy, as "Update now" does: the running exe is moved aside
+          $running = Start-Process "$dir\kcalendar.exe" -ArgumentList "--background" -PassThru
+          Start-Sleep -Seconds 5
+          $p = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Error "installing over a running copy: exit $($p.ExitCode)"; exit 1 }
+          if (-not (Test-Path "$dir\kcalendar.exe.old")) { Write-Error "the running exe was not moved aside"; exit 1 }
+          Stop-Process -Id $running.Id -Force -ErrorAction SilentlyContinue
+          Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          # the uninstaller hands over to a copy of itself in %TEMP%: wait for the files to go
+          for ($i = 0; $i -lt 30 -and (Test-Path "$dir\kcalendar.exe"); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path "$dir\kcalendar.exe") { Write-Error "not uninstalled"; exit 1 }
       - uses: actions/upload-artifact@v7
         with:
           name: windows
-          path: target/zip/*.zip
+          path: |
+            target/zip/*.zip
+            target/zip/*-setup.exe
           if-no-files-found: error
 
   macos:
