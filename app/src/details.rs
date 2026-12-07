@@ -1,7 +1,7 @@
 //! What the event details card shows, without Slint types, so it is testable.
 
 use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone};
-use kcalendar_core::model::{Calendar, When};
+use kcalendar_core::model::{Alarm, Calendar, When};
 use kcalendar_core::reminders;
 use kcalendar_core::store::StoredEvent;
 
@@ -57,33 +57,36 @@ pub fn notify_label(attendees: &[kcalendar_core::model::Attendee]) -> String {
 /// Lines of description shown before "…".
 const DESCRIPTION_LINES: usize = 8;
 
-/// `default_reminder`: the preferences' minutes for timed events whose reminder is "Default".
 pub fn details(
     row: &StoredEvent,
     occurrence: &When,
     cals: &[Calendar],
     color: (u8, u8, u8),
-    default_reminder: i32,
 ) -> Details {
     let mut d = details_in(row, occurrence, cals, color, &Local);
-    d.reminder = reminder_text(
-        row.event.reminder_minutes,
-        matches!(occurrence, When::AllDay { .. }),
-        default_reminder,
-    );
+    d.reminder = reminder_text(&row.event.alarms);
     d
 }
 
-/// The card's reminder line (reminders are local only: see `kcalendar_core::reminders`).
-pub fn reminder_text(minutes: Option<i32>, all_day: bool, default: i32) -> String {
-    match minutes {
-        Some(m) if m < 0 => String::new(),
-        Some(m) => format!("Reminder: {}", reminders::label(Some(m)).to_lowercase()),
-        None if all_day || default < 0 => String::new(),
-        None => format!(
-            "Reminder: {} (default)",
-            reminders::label(Some(default)).to_lowercase()
-        ),
+/// The card's reminder line: "Reminder: 10 minutes before", "Reminders: at the start, 1 day
+/// before by e-mail"; empty without any.
+pub fn reminder_text(alarms: &[Alarm]) -> String {
+    let mut sorted: Vec<&Alarm> = alarms.iter().collect();
+    sorted.sort_by_key(|a| a.minutes);
+    let parts: Vec<String> = sorted
+        .iter()
+        .map(|a| {
+            let s = reminders::describe(a);
+            match s.strip_prefix("At the start") {
+                Some(rest) => format!("at the start{rest}"),
+                None => s,
+            }
+        })
+        .collect();
+    match parts.len() {
+        0 => String::new(),
+        1 => format!("Reminder: {}", parts[0]),
+        _ => format!("Reminders: {}", parts.join(", ")),
     }
 }
 
@@ -325,7 +328,7 @@ fn day_name(code: &str) -> String {
 mod tests {
     use super::*;
     use chrono::{FixedOffset, Utc};
-    use kcalendar_core::model::{Attendee, Event};
+    use kcalendar_core::model::{AlarmKind, Attendee, Event};
 
     fn cet() -> FixedOffset {
         FixedOffset::east_opt(3600).unwrap()
@@ -368,7 +371,7 @@ mod tests {
                         organizer: false,
                     },
                 ],
-                reminder_minutes: None,
+                alarms: vec![],
                 exceptions: Default::default(),
             },
             server_raw: None,
@@ -390,26 +393,19 @@ mod tests {
 
     #[test]
     fn reminder_line() {
+        assert_eq!(reminder_text(&[]), "");
         assert_eq!(
-            reminder_text(None, false, 10),
-            "Reminder: 10 minutes before (default)"
-        );
-        assert_eq!(reminder_text(None, false, reminders::NO_REMINDER), "");
-        assert_eq!(
-            reminder_text(None, true, 10),
-            "",
-            "all-day: none by default"
-        );
-        assert_eq!(
-            reminder_text(Some(60), false, 10),
+            reminder_text(&[Alarm::display(60)]),
             "Reminder: 1 hour before"
         );
+        let mail = Alarm {
+            kind: AlarmKind::Email,
+            ..Alarm::display(1440)
+        };
         assert_eq!(
-            reminder_text(Some(1440), true, 10),
-            "Reminder: 1 day before"
+            reminder_text(&[mail, Alarm::display(0)]),
+            "Reminders: at the start, 1 day before by e-mail"
         );
-        assert_eq!(reminder_text(Some(0), false, 10), "Reminder: at the start");
-        assert_eq!(reminder_text(Some(reminders::NO_REMINDER), false, 10), "");
     }
 
     #[test]

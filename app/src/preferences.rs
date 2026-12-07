@@ -6,9 +6,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use anyhow::Result;
-use kcalendar_core::reminders;
 use kcalendar_core::settings::{Settings, SYNC_MINUTES_MAX, SYNC_MINUTES_MIN};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::ComponentHandle;
 
 use crate::PreferencesWindow;
 
@@ -22,11 +21,6 @@ pub struct Preferences {
     /// Something changed (settings or start at login): apply it.
     on_change: Rc<dyn Fn()>,
     on_account: Rc<dyn Fn()>,
-}
-
-/// The default-reminder choices: (minutes, label).
-fn choices() -> Vec<(i32, &'static str)> {
-    reminders::default_choices().collect()
 }
 
 impl Preferences {
@@ -54,22 +48,6 @@ impl Preferences {
         let slot = self.window.borrow();
         let w = slot.as_ref().expect("just made");
         let s = self.settings.borrow().clone();
-        let mut options = choices();
-        if !options.iter().any(|(m, _)| *m == s.default_reminder) {
-            // a value set by hand in settings.json: keep it as a choice
-            options.push((s.default_reminder, ""));
-        }
-        let labels: Vec<SharedString> = options
-            .iter()
-            .map(|(m, _)| reminders::label(Some(*m)).into())
-            .collect();
-        w.set_reminder_options(ModelRc::new(VecModel::from(labels)));
-        w.set_reminder_index(
-            options
-                .iter()
-                .position(|(m, _)| *m == s.default_reminder)
-                .unwrap_or(0) as i32,
-        );
         w.set_sync_minutes(s.sync_minutes as i32);
         w.set_keep_running(s.keep_running && self.can_keep_running);
         w.set_can_keep_running(self.can_keep_running);
@@ -94,17 +72,6 @@ impl Preferences {
 
     fn build(&self) -> Result<PreferencesWindow> {
         let w = PreferencesWindow::new()?;
-        w.on_reminder_changed({
-            let (weak, this) = (w.as_weak(), self.clone());
-            move || {
-                let Some(w) = weak.upgrade() else { return };
-                let i = w.get_reminder_index().max(0) as usize;
-                // past the choices: the hand-set value, unchanged
-                let current = this.settings.borrow().default_reminder;
-                let minutes = choices().get(i).map(|(m, _)| *m).unwrap_or(current);
-                this.change(|s| s.default_reminder = minutes);
-            }
-        });
         w.on_sync_minutes_changed({
             let (weak, this) = (w.as_weak(), self.clone());
             move || {

@@ -1,4 +1,4 @@
-// Preferences: the default reminder, how often to sync, running on when closed, start at login,
+// Preferences: where reminders come from, how often to sync, running on when closed, start at login,
 // new versions.
 // Rust (app/src/preferences.rs) saves every change at once; there is no OK button to forget.
 
@@ -31,8 +31,6 @@ export component PreferencesWindow inherits Window {
     preferred-height: 420px;
     min-height: 400px;
 
-    in property <[string]> reminder-options;
-    in-out property <int> reminder-index;
     in-out property <int> sync-minutes: 5;
     in-out property <bool> keep-running;
     // false where kCalendar could not be found again with its window closed (no tray icon)
@@ -42,7 +40,6 @@ export component PreferencesWindow inherits Window {
     // an error from switching start at login
     in property <string> error;
 
-    callback reminder-changed();
     callback sync-minutes-changed();
     callback keep-running-changed();
     callback start-at-login-changed();
@@ -57,16 +54,10 @@ export component PreferencesWindow inherits Window {
         GridLayout {
             spacing: 12px;
             Row {
-                Label { text: "Default reminder"; }
-                ComboBox {
-                    model: root.reminder-options;
-                    current-index <=> root.reminder-index;
-                    selected => { root.reminder-changed(); }
+                Label { text: "Reminders"; }
+                Hint {
+                    text: "Saved in kSuite with each event, so every device has them. New events start with the default reminders of your kSuite calendar settings (on the web).";
                 }
-            }
-            Row {
-                Rectangle { }
-                Hint { text: "For timed events whose reminder is “Default”. Reminders are shown on this computer only."; }
             }
             Row {
                 Label { text: "Sync every"; }

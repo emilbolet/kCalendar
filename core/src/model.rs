@@ -88,12 +88,107 @@ pub struct Event {
     pub rrule: Option<String>,
     pub meet_url: Option<String>,
     pub attendees: Vec<Attendee>,
-    /// Local only: never sent to the server.
-    pub reminder_minutes: Option<i32>,
+    /// Reminders (the API's `alarms`), for the whole series.
+    #[serde(default)]
+    pub alarms: Vec<Alarm>,
     /// Single occurrences of a series deleted or changed (here or elsewhere). Changed here they are
     /// pushed as [`OccurrenceOp`]s; the series itself is not sent for them.
     #[serde(default, skip_serializing_if = "Exceptions::is_empty")]
     pub exceptions: Exceptions,
+}
+
+/// How a reminder reaches you (the API's `action` / `type`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AlarmKind {
+    /// A notification, shown by the apps (here: `reminders::due`).
+    Display,
+    /// An e-mail, sent by Infomaniak.
+    Email,
+    /// A webhook (`extra` = its id); made on the web, kept as it is here.
+    Webhook,
+}
+
+impl AlarmKind {
+    fn api(&self) -> &'static str {
+        match self {
+            AlarmKind::Display => "DISPLAY",
+            AlarmKind::Email => "EMAIL",
+            AlarmKind::Webhook => "WEBHOOK",
+        }
+    }
+
+    /// Like the web app: anything unknown is a notification.
+    fn from_api(s: &str) -> AlarmKind {
+        match s {
+            "EMAIL" => AlarmKind::Email,
+            "WEBHOOK" => AlarmKind::Webhook,
+            _ => AlarmKind::Display,
+        }
+    }
+}
+
+/// One reminder (docs/infomaniak-api.md, Reminders).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Alarm {
+    /// Before the start; all-day events: before 00:00 of the first day. 0 = at the start.
+    pub minutes: i64,
+    pub kind: AlarmKind,
+    /// E-mail / webhook only: `HOURLY`, `DAILY`, `WEEKLY` (again until acknowledged); `None` = once.
+    #[serde(default)]
+    pub snooze: Option<String>,
+    /// The webhook's id.
+    #[serde(default)]
+    pub extra: Option<String>,
+}
+
+impl Alarm {
+    pub fn display(minutes: i64) -> Alarm {
+        Alarm {
+            minutes,
+            kind: AlarmKind::Display,
+            snooze: None,
+            extra: None,
+        }
+    }
+
+    /// From the read shape (`minutesBefore`, `action`) of an event, or the `type` of a default
+    /// reminder (`GET /1/calendar/user?with=default_reminders`).
+    pub fn from_api(v: &Value) -> Alarm {
+        let kind = v["action"].as_str().or_else(|| v["type"].as_str());
+        Alarm {
+            minutes: v["minutesBefore"].as_i64().unwrap_or(0).max(0),
+            kind: AlarmKind::from_api(kind.unwrap_or_default()),
+            snooze: opt_str(v, "snooze").filter(|s| s != "NOSNOOZE"),
+            extra: opt_str(v, "extra"),
+        }
+    }
+
+    /// The write shape: the read shape sent back is refused (422), see docs/infomaniak-api.md.
+    pub fn to_api(&self) -> Value {
+        let (number, unit) = minutes_in_units(self.minutes);
+        let snooze = match self.kind {
+            AlarmKind::Display => None,
+            _ => self.snooze.clone(),
+        };
+        json!({
+            "uuid": "",
+            "number": number,
+            "unit": unit,
+            "type": self.kind.api(),
+            "type_extra": self.extra,
+            "snooze": snooze,
+        })
+    }
+}
+
+/// The largest unit the API takes (`minute`, `hour`, `day`) that divides `minutes`, as the web app
+/// does: 1440 → (1, day), 90 → (90, minute).
+pub fn minutes_in_units(minutes: i64) -> (i64, &'static str) {
+    match minutes {
+        m if m > 0 && m % 1440 == 0 => (m / 1440, "day"),
+        m if m > 0 && m % 60 == 0 => (m / 60, "hour"),
+        m => (m.max(0), "minute"),
+    }
 }
 
 /// A series' occurrences that differ from its rule. Each is named by the start the rule gives it:
@@ -340,7 +435,10 @@ impl Event {
             rrule: opt_str(v, "rrule").map(|r| r.trim_start_matches("RRULE:").to_string()),
             meet_url: opt_str(v, "meet_room_url"),
             attendees,
-            reminder_minutes: None,
+            alarms: v["alarms"]
+                .as_array()
+                .map(|a| a.iter().map(Alarm::from_api).collect())
+                .unwrap_or_default(),
             exceptions: Exceptions {
                 removed,
                 moved: Vec::new(),
@@ -349,7 +447,8 @@ impl Event {
     }
 
     /// Body for POST/PUT. Starts from `base` (the fresh server copy) so fields we do not model
-    /// (alarms, attachments, colour, bookable_resource_id, ...) are kept. Its null fields are left
+    /// (attachments, colour, bookable_resource_id, ...) are kept. `alarms` is always sent, in the
+    /// write shape: left out, the server deletes them. Its null fields are left
     /// out: the API refuses them sent back (`progress`, `recurrence_id`, ...; a PUT without them
     /// keeps them empty).
     pub fn to_api(&self, base: Option<&Value>) -> Result<Value> {
@@ -425,6 +524,10 @@ impl Event {
             })
             .collect();
         o.insert("attendees".into(), Value::Array(attendees));
+        o.insert(
+            "alarms".into(),
+            Value::Array(self.alarms.iter().map(Alarm::to_api).collect()),
+        );
         if let Some(id) = self.server_id {
             o.insert("id".into(), json!(id));
             o.insert("parent_updated".into(), json!(false));
@@ -597,7 +700,11 @@ mod tests {
             "id": 42, "calendar_id": 101, "title": "Dentist", "description": "", "location": "Nørrebrogade 12",
             "start": "2026-12-03T16:00:00+01:00", "end": "2026-12-03T17:00:00+01:00",
             "timezone_start": "Europe/Copenhagen", "timezone_end": "Europe/Copenhagen",
-            "fullday": false, "rrule": null, "alarms": [{"trigger": "-PT15M"}], "color": "#ff0000"
+            "fullday": false, "rrule": null, "color": "#ff0000",
+            // as the real GET gives them (2026-12-07, trimmed)
+            "alarms": [{"minutesBefore": 15, "action": "DISPLAY", "snooze": null, "extra": null, "uuid": "a1",
+                        "date": null, "next": null, "acknowledged": null},
+                       {"minutesBefore": 1440, "action": "EMAIL", "snooze": "HOURLY", "extra": null, "uuid": "a2"}]
         })
     }
 
@@ -694,9 +801,64 @@ mod tests {
         assert_eq!(body["start"], "2026-12-03 16:00:00");
         assert_eq!(body["end"], "2026-12-03 17:00:00");
         assert_eq!(body["timezone_start"], "Europe/Copenhagen");
-        assert_eq!(body["alarms"], json!([{"trigger": "-PT15M"}]));
         assert_eq!(body["color"], "#ff0000");
         assert_eq!(body["rrule"], "");
+    }
+
+    #[test]
+    fn alarms_are_read_and_sent_in_the_write_shape() {
+        let raw = sample();
+        let mut ev = Event::from_api(&raw).unwrap();
+        assert_eq!(
+            ev.alarms,
+            vec![
+                Alarm::display(15),
+                Alarm {
+                    minutes: 1440,
+                    kind: AlarmKind::Email,
+                    snooze: Some("HOURLY".into()),
+                    extra: None
+                }
+            ]
+        );
+        // the read shape sent back is refused (422): number + unit + type instead
+        let body = ev.to_api(Some(&raw)).unwrap();
+        assert_eq!(
+            body["alarms"],
+            json!([
+                {"uuid": "", "number": 15, "unit": "minute", "type": "DISPLAY", "type_extra": null, "snooze": null},
+                {"uuid": "", "number": 1, "unit": "day", "type": "EMAIL", "type_extra": null, "snooze": "HOURLY"}
+            ])
+        );
+        // none: an empty list, never left out (a PUT without alarms deletes them, but say so)
+        ev.alarms.clear();
+        assert_eq!(ev.to_api(Some(&raw)).unwrap()["alarms"], json!([]));
+        assert_eq!(ev.to_api(None).unwrap()["alarms"], json!([]));
+    }
+
+    #[test]
+    fn alarm_units_and_odd_values() {
+        assert_eq!(minutes_in_units(0), (0, "minute"));
+        assert_eq!(minutes_in_units(90), (90, "minute"));
+        assert_eq!(minutes_in_units(120), (2, "hour"));
+        assert_eq!(minutes_in_units(2880), (2, "day"));
+        assert_eq!(minutes_in_units(-5), (0, "minute"));
+        // a default reminder (`type`, not `action`), a webhook, an unknown action, a NOSNOOZE
+        let d = Alarm::from_api(&json!({"minutesBefore": 10, "type": "DISPLAY", "extra": null}));
+        assert_eq!(d, Alarm::display(10));
+        let w = Alarm::from_api(&json!({"minutesBefore": 5, "action": "WEBHOOK", "extra": "77"}));
+        assert_eq!(
+            (w.kind.clone(), w.extra.as_deref()),
+            (AlarmKind::Webhook, Some("77"))
+        );
+        assert_eq!(w.to_api()["type_extra"], "77");
+        let odd =
+            Alarm::from_api(&json!({"minutesBefore": 5, "action": "SMS", "snooze": "NOSNOOZE"}));
+        assert_eq!(odd, Alarm::display(5));
+        // a notification never repeats (the web sends null for DISPLAY)
+        let mut n = Alarm::display(5);
+        n.snooze = Some("DAILY".into());
+        assert_eq!(n.to_api()["snooze"], Value::Null);
     }
 
     #[test]

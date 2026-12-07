@@ -140,7 +140,7 @@ mod tests {
             rrule: Some("FREQ=DAILY".into()),
             meet_url: None,
             attendees: vec![],
-            reminder_minutes: None,
+            alarms: vec![],
             exceptions: Default::default(),
         };
         // the occurrence of 3 December, dragged half an hour later

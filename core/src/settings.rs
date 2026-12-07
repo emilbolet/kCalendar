@@ -6,13 +6,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::reminders;
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Minutes before a timed event when its reminder is "Default"; `reminders::NO_REMINDER` = none.
-    pub default_reminder: i32,
     /// Minutes between background syncs.
     pub sync_minutes: u32,
     /// Closing the window keeps kCalendar running (for reminders) where it can be found again.
@@ -30,7 +26,6 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            default_reminder: reminders::DEFAULT_MINUTES,
             sync_minutes: 5,
             keep_running: true,
             hidden_calendars: Vec::new(),
@@ -97,10 +92,11 @@ mod tests {
         let path = Settings::file(dir.path());
         assert_eq!(Settings::load(&path), Settings::default());
 
-        std::fs::write(&path, r#"{"sync_minutes": 0, "unknown": 1}"#).unwrap();
+        // unknown fields (0.5's local "default_reminder", say) are ignored
+        std::fs::write(&path, r#"{"sync_minutes": 0, "default_reminder": 10}"#).unwrap();
         let s = Settings::load(&path);
         assert_eq!(s.sync_minutes, SYNC_MINUTES_MIN, "clamped");
-        assert_eq!(s.default_reminder, reminders::DEFAULT_MINUTES);
+        assert!(s.keep_running);
 
         std::fs::write(&path, "not json").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
@@ -111,7 +107,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = Settings::file(&dir.path().join("sub"));
         let mut s = Settings {
-            default_reminder: 30,
+            sync_minutes: 15,
             view: "month".into(),
             ..Default::default()
         };

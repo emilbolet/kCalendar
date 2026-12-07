@@ -397,7 +397,7 @@ mod tests {
             rrule: rrule.map(str::to_string),
             meet_url: None,
             attendees: vec![],
-            reminder_minutes: None,
+            alarms: vec![],
             exceptions: Default::default(),
         }
     }

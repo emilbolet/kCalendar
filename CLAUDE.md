@@ -28,11 +28,12 @@ core/               kcalendar-core: no UI, testable headless
   src/secrets.rs    the token: KCALENDAR_TOKEN, else keyring (org.kcalendar.Token; not the Python app's), else a 0600
                     file; a non-default API base never touches the keyring (file in the data folder)
   src/api.rs        InfomaniakApi (ureq, blocking), check_account() for the account window. ApiError: Network (offline/5xx/429), Auth (401/403), NotFound, Api
-  src/model.rs      Calendar, Event, When (Timed/AllDay), from_api / to_api
-  src/reminders.rs  due(): which reminders to show now (default from the preferences, 10 min unless changed;
-                    none for all-day), unit-tested
-  src/settings.rs   preferences as settings.json in the config folder (default reminder, sync minutes, keep
-                    running, hidden calendars, last view, check for updates); missing fields take defaults
+  src/model.rs      Calendar, Event, When (Timed/AllDay), Alarm (the API's `alarms`: read shape in, write shape
+                    out: number + unit + type), from_api / to_api
+  src/reminders.rs  due(): which reminders to show now (the events' notification alarms; e-mail / webhook ones
+                    are Infomaniak's), label() / describe(), unit-tested
+  src/settings.rs   preferences as settings.json in the config folder (sync minutes, keep running, hidden
+                    calendars, last view, check for updates); missing fields take defaults, unknown ones ignored
   src/update.rs     newer release on GitHub (KCALENDAR_UPDATE_URL, the mock's /_github/releases/latest), the
                     download for this installation (AppImage / .deb / zip / dmg by release.yml's names), due()
   src/selfupdate.rs "Update now": plan() (file + .minisig), verify() against packaging/minisign.pub (trusted
@@ -44,14 +45,15 @@ core/               kcalendar-core: no UI, testable headless
   src/recur.rs      occurrences() of a series in a date window (rrule crate, minus deleted / plus changed
                     occurrences), moved_at(), end_before() for "this and later"
   src/store.rs      SQLite (rusqlite, bundled): events as JSON + server_raw + dirty/deleted/error flags, revision;
-                    `fired` (reminders shown); a save that changes only local-only fields is not marked dirty;
+                    `fired` (reminders shown); meta `default_alarms` (the account's, for new events);
                     `contacts`; `push_request` (send invitations / make a kMeet room) until the push;
                     `occurrence_ops` (single-occurrence changes) until the push;
-                    discard_local_change() goes back to server_raw; `tasks` (own table, same flags)
+                    discard_local_change() goes back to server_raw; `tasks` (own table, same flags); rows from
+                    0.5 without `alarms` read them from server_raw
   src/sync.rs       SyncEngine thread: push dirty rows (kMeet room via POST /1/kmeet/rooms, then PUT; a refused
                     room falls back to a plain link), pull a window (180 days back, 540 ahead, plus months
-                    browsed to: request_range) in 28-day chunks, server deletions, merge(), profile +
-                    contacts (hourly); tasks per calendar (GET /pim/task, after its events; pushed after
+                    browsed to: request_range) in 28-day chunks, server deletions, merge(), profile + default
+                    reminders + contacts (hourly); tasks per calendar (GET /pim/task, after its events; pushed after
                     events); interval from the preferences, 30 s retries while offline
   tests/mock_sync.rs  end-to-end sync against the mock server
 app/                kcalendar: the Slint UI
@@ -72,8 +74,8 @@ app/                kcalendar: the Slint UI
   src/minical.rs    mini calendar month grid with ISO week numbers, unit-tested
   src/editor.rs     editor Form: from/to Event, validation, repeat presets, series shift, participants
                     (suggestions, typed addresses), finish() = attendees + kMeet + PushRequest; unit-tested
-  src/edit_window.rs  opens EditorWindow and moves values between it and Form (Hooks: save, delete, default
-                    reminder)
+  src/edit_window.rs  opens EditorWindow and moves values between it and Form (Hooks: save, delete); the
+                    reminder lines (editor::AlarmField, up to 5; webhooks shown, not edited)
   src/drag.rs       what a drag does: moved() (days + minutes on the local wall clock), apply() (a series
                     moves as a whole), unit-tested; the views report the deltas, main.rs asks first when
                     the event repeats or has participants
@@ -121,14 +123,16 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
   must hop to the UI thread with `Weak::upgrade_in_event_loop` / `slint::invoke_from_event_loop`. Never
   touch Slint objects from another thread.
 - **Merging:** `sync::merge(local, base, fresh)` is field-wise three-way (base = `server_raw` at the last
-  sync). Local-only fields (`reminder_minutes`, until it moves to `alarms`: roadmap) never go to the
-  server. Adding a field to `Event`: decide whether it belongs in `merge`, `to_api`, and
-  `Store::apply_server` (which keeps local-only fields).
+  sync). There are no local-only event fields. Adding a field to `Event`: decide whether it belongs in
+  `merge` and `to_api`.
+- **Reminders** are the events' `alarms`, synced like any field. Every PUT sends them in the write shape
+  (`Alarm::to_api`): left out, the server deletes them; sent back as GET gave them, it refuses the PUT.
+  New events start with the account's default reminders (`Store::default_alarms`, read each sync).
 - **Dates:** timed events keep UTC instants + IANA zone; all-day events are `NaiveDate`s with an exclusive
   end. The API wants wall-clock `"Y-m-d H:i:s"` plus `timezone_start/end`, not UTC or ISO; it answers ISO
   with offset. The UI works in local naive time.
 - **Preserve unknown server data:** PUT bodies start from the fresh server copy (`to_api(Some(fresh))`),
-  so alarms, attachments, colour, bookable_resource_id survive.
+  so attachments, colour, bookable_resource_id survive.
 - **Recurring events:** one row per series; `recur::occurrences` expands them locally, timed ones in the
   event's own zone (wall clock survives DST). Occurrences deleted or changed on the web are read into
   `Event::exceptions` (deleted from the series' GET, changed from the list's `specific_oc` items) and
@@ -214,13 +218,12 @@ packages are built on Ubuntu 22.04 (glibc 2.35): don't move them to a newer runn
 
 ## Not done yet (roadmap, roughly in order)
 
-1. Reminders in kSuite: event reminders are local only (`reminder_minutes`), against "kSuite is the
-   only backend". Learn the events' `alarms` format (the web app's JS), then read and write it so
-   reminders sync; `reminder_minutes` and the local default then go. Tasks have no alarms: none.
-2. Tray on macOS (`tray-icon` crate, as on Windows; until then closing the window quits there).
+1. Tray on macOS (`tray-icon` crate, as on Windows; until then closing the window quits there).
    Windows/macOS notifications have no buttons yet.
-3. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
-4. Updates: first real run of Update now on Windows / macOS (only unit-tested in CI so far) and of the
-   APT repository on Pages. Done: check + notice, Update now, the APT repository.
+2. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
+3. Updates: first real run of Update now on Windows / macOS (only unit-tested in CI so far). Done: check
+   + notice, Update now, the APT repository (0.4.0 → 0.5.0 through it on Linux Mint).
+4. Reminders: editing the account's default reminders (only read; the web saves them with
+   `PUT /api/user/preference`, untried) and the repeat (`snooze`) of e-mail reminders (kept, not editable).
 5. Packaging: Windows installer + code signing, macOS signing/notarisation, Flatpak. Done: GitHub
    releases (release.yml) with .deb + AppImage (x86_64, arm64), Windows zip, unsigned macOS dmg.

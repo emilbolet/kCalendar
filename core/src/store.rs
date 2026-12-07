@@ -132,6 +132,19 @@ fn row_to_event(row: &rusqlite::Row) -> rusqlite::Result<RawRow> {
 
 const EVENT_COLUMNS: &str = "local_id, data, server_raw, dirty, deleted, error";
 
+/// An `events` row's event. Rows written before reminders were synced (0.5 and older) have no
+/// `alarms`: they take the server copy's, so the merge does not read "all deleted here".
+fn event_from_row(data: &str, server_raw: Option<&Value>) -> Result<Event> {
+    let v: Value = serde_json::from_str(data)?;
+    let mut ev: Event = serde_json::from_value(v.clone())?;
+    if v.get("alarms").is_none() {
+        if let Some(raw) = server_raw {
+            ev.alarms = Event::from_api(raw)?.alarms;
+        }
+    }
+    Ok(ev)
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent() {
@@ -208,10 +221,12 @@ impl Store {
             let mut out = Vec::new();
             for r in rows {
                 let (local_id, data, raw, dirty, deleted, error) = r?;
+                let server_raw: Option<Value> =
+                    raw.map(|s| serde_json::from_str(&s)).transpose()?;
                 out.push(StoredEvent {
                     local_id,
-                    event: serde_json::from_str(&data)?,
-                    server_raw: raw.map(|s| serde_json::from_str(&s)).transpose()?,
+                    event: event_from_row(&data, server_raw.as_ref())?,
+                    server_raw,
                     dirty,
                     deleted,
                     error,
@@ -248,17 +263,7 @@ impl Store {
     }
 
     /// A change made in the UI: insert (`local_id` None) or update, and mark it for the next push.
-    /// A change made in the UI. It is marked for the push, unless only local-only fields changed
-    /// (the reminder): those never go to the server.
     pub fn save_local(&self, local_id: Option<i64>, ev: &Event) -> Result<i64> {
-        if let Some(old) = local_id.map(|id| self.event(id)).transpose()?.flatten() {
-            let mut same = old.event.clone();
-            same.reminder_minutes = ev.reminder_minutes;
-            if same == *ev && !old.deleted {
-                self.set_local_only(old.local_id, ev)?;
-                return Ok(old.local_id);
-            }
-        }
         let data = serde_json::to_string(ev)?;
         let id = self.with(|c| {
             match local_id {
@@ -440,6 +445,18 @@ impl Store {
             .and_then(|p| serde_json::from_str(&p).ok()))
     }
 
+    /// The account's default reminders for new events, as the last sync read them (none before).
+    pub fn default_alarms(&self) -> Result<Vec<crate::model::Alarm>> {
+        Ok(self
+            .meta("default_alarms")?
+            .and_then(|p| serde_json::from_str(&p).ok())
+            .unwrap_or_default())
+    }
+
+    pub fn set_default_alarms(&self, alarms: &[crate::model::Alarm]) -> Result<()> {
+        self.set_meta("default_alarms", &serde_json::to_string(alarms)?)
+    }
+
     pub fn push_request(&self, local_id: i64) -> Result<PushRequest> {
         let row: Option<(bool, Option<String>)> = self.with(|c| {
             Ok(c.query_row(
@@ -486,7 +503,7 @@ impl Store {
     }
 
     /// Throws away the local change of `local_id` (one the server keeps refusing): back to the last
-    /// server copy, the reminder kept. An event never synced (or without a server copy yet) is
+    /// server copy. An event never synced (or without a server copy yet) is
     /// dropped; the next pull brings back what the server has.
     pub fn discard_local_change(&self, local_id: i64) -> Result<()> {
         let Some(row) = self.event(local_id)? else {
@@ -496,10 +513,9 @@ impl Store {
             Some(raw) if row.event.server_id.is_some() => Some(Event::from_api(raw)?),
             _ => None,
         };
-        let Some(mut ev) = server else {
+        let Some(ev) = server else {
             return self.forget(local_id);
         };
-        ev.reminder_minutes = row.event.reminder_minutes;
         self.with(|c| {
             c.execute("DELETE FROM push_request WHERE local_id = ?1", [local_id])?;
             c.execute("DELETE FROM occurrence_ops WHERE local_id = ?1", [local_id])?;
@@ -526,7 +542,7 @@ impl Store {
         Ok(())
     }
 
-    /// A server copy arrived. Clean rows are replaced (local-only fields kept); dirty rows, and rows
+    /// A server copy arrived. Clean rows are replaced; dirty rows, and rows
     /// with occurrence changes still to push, are left to the sync.
     pub fn apply_server(&self, ev: &Event, raw: &Value) -> Result<()> {
         let Some(server_id) = ev.server_id else {
@@ -538,13 +554,9 @@ impl Store {
                 return Ok(());
             }
         }
-        let mut ev = ev.clone();
-        if let Some(old) = &existing {
-            ev.reminder_minutes = old.event.reminder_minutes;
-        }
         let changed = existing
             .as_ref()
-            .is_none_or(|old| old.event != ev || old.server_raw.as_ref() != Some(raw));
+            .is_none_or(|old| old.event != *ev || old.server_raw.as_ref() != Some(raw));
         if !changed {
             return Ok(());
         }
@@ -557,20 +569,6 @@ impl Store {
                    calendar_id = excluded.calendar_id, data = excluded.data, server_raw = excluded.server_raw,
                    error = NULL",
                 params![server_id, ev.calendar_id, data, raw.to_string()],
-            )?;
-            Ok(())
-        })?;
-        self.bump();
-        Ok(())
-    }
-
-    /// Writes the event without touching the sync flags.
-    fn set_local_only(&self, local_id: i64, ev: &Event) -> Result<()> {
-        let data = serde_json::to_string(ev)?;
-        self.with(|c| {
-            c.execute(
-                "UPDATE events SET data = ?2 WHERE local_id = ?1",
-                params![local_id, data],
             )?;
             Ok(())
         })?;
@@ -852,7 +850,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::When;
+    use crate::model::{Alarm, When};
     use chrono::{TimeZone, Utc};
 
     fn event(title: &str) -> Event {
@@ -870,7 +868,7 @@ mod tests {
             rrule: None,
             meet_url: None,
             attendees: vec![],
-            reminder_minutes: Some(10),
+            alarms: vec![Alarm::display(10)],
             exceptions: Default::default(),
         }
     }
@@ -904,7 +902,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_server_keeps_local_only_fields_and_skips_dirty_rows() {
+    fn apply_server_replaces_clean_rows_and_skips_dirty_rows() {
         let s = Store::open_in_memory().unwrap();
         let mut ev = event("Old");
         ev.server_id = Some(9);
@@ -912,12 +910,15 @@ mod tests {
 
         let mut fresh = event("New");
         fresh.server_id = Some(9);
-        fresh.reminder_minutes = None;
+        fresh.alarms = vec![];
         s.apply_server(&fresh, &serde_json::json!({"id": 9, "v": 2}))
             .unwrap();
         let row = s.by_server_id(9).unwrap().unwrap();
         assert_eq!(row.event.title, "New");
-        assert_eq!(row.event.reminder_minutes, Some(10));
+        assert!(
+            row.event.alarms.is_empty(),
+            "reminders come from the server"
+        );
 
         let mut local = row.event.clone();
         local.title = "Mine".into();
@@ -928,7 +929,7 @@ mod tests {
     }
 
     #[test]
-    fn reminder_only_change_is_not_pushed() {
+    fn a_reminder_change_is_pushed() {
         let store = Store::open_in_memory().unwrap();
         let mut ev = event("Stand-up");
         ev.server_id = Some(7);
@@ -937,14 +938,44 @@ mod tests {
             .unwrap();
         let id = store.by_server_id(7).unwrap().unwrap().local_id;
         let mut changed = ev.clone();
-        changed.reminder_minutes = Some(30);
+        changed.alarms = vec![Alarm::display(30)];
         store.save_local(Some(id), &changed).unwrap();
         let row = store.event(id).unwrap().unwrap();
-        assert_eq!(row.event.reminder_minutes, Some(30));
-        assert!(!row.dirty);
-        changed.title = "Daily".into();
-        store.save_local(Some(id), &changed).unwrap();
-        assert!(store.event(id).unwrap().unwrap().dirty);
+        assert_eq!(row.event.alarms, vec![Alarm::display(30)]);
+        assert!(row.dirty);
+    }
+
+    /// Rows written by 0.5 have no `alarms` (they had a local `reminder_minutes`): the server
+    /// copy's reminders are read instead, so a merge does not take them for deleted here.
+    #[test]
+    fn old_rows_take_the_server_copys_reminders() {
+        let store = Store::open_in_memory().unwrap();
+        let mut ev = event("Old");
+        ev.server_id = Some(7);
+        let mut raw = ev.to_api(None).unwrap();
+        raw["id"] = serde_json::json!(7);
+        raw["alarms"] = serde_json::json!([{"minutesBefore": 30, "action": "DISPLAY"}]);
+        store
+            .apply_server(&Event::from_api(&raw).unwrap(), &raw)
+            .unwrap();
+        let id = store.by_server_id(7).unwrap().unwrap().local_id;
+        // as 0.5 wrote it
+        let mut old = serde_json::to_value(&ev).unwrap();
+        old.as_object_mut().unwrap().remove("alarms");
+        old["reminder_minutes"] = serde_json::json!(5);
+        store
+            .with(|c| {
+                c.execute(
+                    "UPDATE events SET data = ?2, dirty = 1 WHERE local_id = ?1",
+                    params![id, old.to_string()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            store.event(id).unwrap().unwrap().event.alarms,
+            vec![Alarm::display(30)]
+        );
     }
 
     #[test]
@@ -961,7 +992,7 @@ mod tests {
 
         let mut mine = ev.clone();
         mine.title = "Refused".into();
-        mine.reminder_minutes = Some(30);
+        mine.alarms = vec![Alarm::display(30)];
         store
             .save_local_with(
                 Some(id),
@@ -976,11 +1007,7 @@ mod tests {
         store.discard_local_change(id).unwrap();
         let row = store.event(id).unwrap().unwrap();
         assert_eq!(row.event.title, "Server title");
-        assert_eq!(
-            row.event.reminder_minutes,
-            Some(30),
-            "the reminder is local: kept"
-        );
+        assert_eq!(row.event.alarms, ev.alarms, "the server's reminders");
         assert!(!row.dirty && row.error.is_none());
         assert_eq!(store.push_request(id).unwrap(), PushRequest::default());
 

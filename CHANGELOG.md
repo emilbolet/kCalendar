@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (0.6.0)
+
+- Reminders are saved in kSuite with the event, so the web app, phones and every computer running
+  kCalendar have the same ones. An event can have up to 5, each a notification or an e-mail, some
+  minutes, hours or days before; the editor lists them, the event card shows them all.
+- New events start with the default reminders of your kSuite calendar settings (on the web). The
+  local "Default reminder" in Preferences is gone, and so are reminders kept only on this computer.
+- All-day events can have reminders too (counted from midnight, as in kSuite).
+- Fixed: changing an event that had a reminder set on the web failed ("alarms.0.number field is
+  required"), and saving one could remove its reminders.
+
 ## 0.5.0 (2026-12-07)
 
 - Windows: a tray icon (Open, New event, Sync now, Start at login, Quit). Closing the window now

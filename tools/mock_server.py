@@ -44,11 +44,38 @@ NULL_FIELDS = ("bookable_resource_id", "color", "event_poll_id", "organizer", "o
                "rrule_hr", "scheduled_absence_uuid", "status")
 
 
+ALARM_UNITS = {"minute": 1, "hour": 60, "day": 1440}
+
+
+def alarm_out(minutes, action="DISPLAY", snooze=None, extra=None, uuid=None):
+    """An alarm as the real API answers it (seen 2026-12-07)."""
+    return {"minutesBefore": minutes, "date": None, "action": action, "next": None, "snooze": snooze,
+            "extra": extra, "uuid": uuid or f"alarm-{minutes}-{action}", "uuidRelated": None,
+            "acknowledged": None, "iGlobalUserCode": None}
+
+
+def alarms_in(body):
+    """The read shape of the alarms a POST/PUT sends (the write shape: number + unit + type). Like the
+    real API, a body without `alarms` leaves the event with none."""
+    return [alarm_out(a["number"] * ALARM_UNITS[a["unit"]], a["type"],
+                      None if a.get("snooze") in (None, "NOSNOOZE") else a["snooze"], a.get("type_extra"))
+            for a in body.get("alarms") or []]
+
+
 def body_errors(body):
     """... and like the real POST/PUT validation (seen 2026-12-06): an empty or blank location is
     refused (Laravel turns "" into null; leave the key out instead, which on PUT clears it), and so
-    are the null fields of a GET sent back as they came."""
+    are the null fields of a GET sent back as they came, and alarms in the shape GET gives them
+    (seen 2026-12-07: number/unit required, unit only minute/hour/day)."""
     errors = []
+    for i, a in enumerate(body.get("alarms") or []):
+        if not isinstance(a.get("number"), int):
+            errors.append(f"The alarms.{i}.number field is required.")
+        if a.get("unit") not in ALARM_UNITS:
+            errors.append(f"The alarms.{i}.unit field is required." if "unit" not in a
+                          else f"The selected alarms.{i}.unit is invalid.")
+        if a.get("type") not in ("DISPLAY", "EMAIL", "WEBHOOK"):
+            errors.append(f"The alarms.{i}.type field is required.")
     if "location" in body and not (isinstance(body["location"], str) and body["location"].strip()):
         errors.append("The location field must be a string.")
     if "progress" in body and not isinstance(body["progress"], int):
@@ -84,6 +111,8 @@ class FakeInfomaniak:
                          {"id": 8, "name": "Bo Larsen", "emails": ["bo@example.com"]}]
         self.profile = {"id": 1, "email": "me@example.com", "display_name": "Me Myself",
                         "preferences": {"timezone": {"name": "Europe/Copenhagen"}}}
+        # the account's default reminders for new events (GET /1/calendar/user?with=default_reminders)
+        self.default_reminders = [{"minutesBefore": 10, "type": "DISPLAY", "extra": None}]
         self.log = []
         self.lock = threading.Lock()
 
@@ -95,7 +124,7 @@ class FakeInfomaniak:
             ev.setdefault("fullday", False)
             ev.setdefault("rrule", "")
             ev.setdefault("attendees", [])
-            ev.setdefault("alarms", [{"trigger": "-PT15M"}])
+            ev.setdefault("alarms", [alarm_out(15)])
             ev["id"] = self.next_id
             self.touch(ev)
             self.events[self.next_id] = ev
@@ -274,6 +303,16 @@ def make_handler(fake):
             with fake.lock:
                 if p == "/2/profile":
                     return ok(fake.profile)
+                if p == "/1/calendar/user":
+                    # like the real one (2026-12-07): infos + preferences, the reminders when asked
+                    d = {"infos": {"id": 1, "email": fake.profile["email"], "timezone": "Europe/Copenhagen"},
+                         "preferences": {"calendar_default_event_duration": 60}}
+                    if "default_reminders" in q.get("with", ""):
+                        d["default_reminders"] = fake.default_reminders
+                    return ok(d)
+                if p == "/_mock/default_reminders" and method == "PUT":   # for tests
+                    fake.default_reminders = body
+                    return ok(True)
                 if p == "/1/calendar/pim/calendar":
                     return ok({"calendars": fake.calendars})
                 if p == "/1/calendar/pim/contact/all":
@@ -300,7 +339,7 @@ def make_handler(fake):
                         if k not in body:
                             return self._send(422, {"result": "error", "error": {"description": f"{k} missing"}})
                     fake.next_id += 1
-                    ev = dict(body, id=fake.next_id)
+                    ev = dict(body, id=fake.next_id, alarms=alarms_in(body))
                     ev.setdefault("timezone_end", ev.get("timezone_start"))
                     fake.touch(ev)
                     fake.events[fake.next_id] = ev
@@ -351,7 +390,7 @@ def make_handler(fake):
                             return self._send(422, {"result": "error", "error": {
                                 "description": f"scope {scope} not in the mock"}})
                         # the body replaces the event: a field left out is gone; changed occurrences stay
-                        ev = dict(body)
+                        ev = dict(body, alarms=alarms_in(body))
                         if "_changed" in fake.events[eid]:
                             ev["_changed"] = fake.events[eid]["_changed"]
                         fake.touch(ev)
@@ -419,7 +458,8 @@ if __name__ == "__main__":
                         {"className": "Attendee", "address": "me@example.com", "name": "Me Myself", "state": "ACCEPTED", "organizer": True}],
              meet_room_url="https://kmeet.infomaniak.com/review-demo", description="Quarterly status and next steps.")
     fake.add(calendar_id=102, title="Client call", start=d(1, "13:30"), end=d(1, "14:00"))
-    fake.add(calendar_id=101, title="Dentist", start=d(2, "16:00"), end=d(2, "17:00"), location="Nørrebrogade 12")
+    fake.add(calendar_id=101, title="Dentist", start=d(2, "16:00"), end=d(2, "17:00"), location="Nørrebrogade 12",
+             alarms=[alarm_out(60), alarm_out(1440, "EMAIL", "HOURLY")])
     fake.add(calendar_id=101, title="Christmas market", start=d(4, "00:00"), end=d(6, "00:00"), fullday=True)
     fake.add(calendar_id=102, title="Planning workshop", start=d(3, "10:00"), end=d(3, "12:00"))
     fake.add(calendar_id=101, title="Dinner with Sofie", start=d(4, "18:30"), end=d(4, "21:00"))

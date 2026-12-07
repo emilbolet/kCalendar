@@ -5,11 +5,12 @@ use chrono::{
     DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc,
 };
 use kcalendar_core::model::{
-    build_attendees, local_timezone, random_kmeet_url, Attendee, Contact, Event, KmeetOptions,
-    OccurrenceOp, Profile, When,
+    build_attendees, local_timezone, random_kmeet_url, Alarm, Attendee, Contact, Event,
+    KmeetOptions, OccurrenceOp, Profile, When,
 };
-use kcalendar_core::recur;
+use kcalendar_core::model::{minutes_in_units, AlarmKind};
 use kcalendar_core::store::PushRequest;
+use kcalendar_core::{recur, reminders};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Repeat {
@@ -76,8 +77,8 @@ pub struct Form {
     pub ends: Ends,
     pub location: String,
     pub notes: String,
-    /// Local only (see `kcalendar_core::reminders`): `None` is the default.
-    pub reminder: Option<i32>,
+    /// Reminders (kSuite's alarms): a new event starts with the account's defaults.
+    pub alarms: Vec<Alarm>,
     /// Participants' addresses, in the order shown (the organizer too, when there is one).
     pub guests: Vec<String>,
     /// A kMeet meeting: the link stays, or one is made (a room for a new event, else a plain link).
@@ -219,7 +220,7 @@ impl Form {
             ends: Ends::Never,
             location: String::new(),
             notes: String::new(),
-            reminder: None,
+            alarms: vec![],
             guests: vec![],
             kmeet: false,
             kmeet_options: KmeetOptions::default(),
@@ -263,7 +264,7 @@ impl Form {
             ends,
             location: ev.location.clone(),
             notes: ev.description.clone(),
-            reminder: ev.reminder_minutes,
+            alarms: ev.alarms.clone(),
             guests: ev.attendees.iter().map(|a| a.address.clone()).collect(),
             kmeet: ev.meet_url.is_some(),
             kmeet_options: KmeetOptions::default(),
@@ -304,7 +305,7 @@ impl Form {
     }
 
     /// The event this form describes. `orig` is the event being edited (kept: server id, attendees,
-    /// kMeet link, reminder, its time zone); for a series `occurrence` is the one that was opened, and
+    /// kMeet link, its time zone); for a series `occurrence` is the one that was opened, and
     /// the whole series moves by as much as that occurrence was moved. Times are read in `zone`.
     pub fn to_event<Z: TimeZone>(
         &self,
@@ -362,7 +363,7 @@ impl Form {
             rrule: None,
             meet_url: None,
             attendees: vec![],
-            reminder_minutes: None,
+            alarms: vec![],
             exceptions: Default::default(),
         });
         ev.when = match (orig, occurrence) {
@@ -376,7 +377,7 @@ impl Form {
         ev.calendar_id = self.calendar_id;
         ev.location = self.location.trim().to_string();
         ev.description = self.notes.clone();
-        ev.reminder_minutes = self.reminder;
+        ev.alarms = self.alarms.clone();
         // an unchanged rule stays as written (its parameter order, a lower-case FREQ ...)
         let unchanged = orig.and_then(|o| o.rrule.as_deref()).filter(|old| {
             !base.is_empty()
@@ -604,14 +605,14 @@ impl Form {
         occ: &When,
         zone: &Z,
     ) -> Result<OccurrenceOp, String> {
-        fn series_part(f: &Form) -> (&Repeat, &Ends, i64, &Vec<String>, bool, Option<i32>) {
+        fn series_part(f: &Form) -> (&Repeat, &Ends, i64, &Vec<String>, bool, &Vec<Alarm>) {
             (
                 &f.repeat,
                 &f.ends,
                 f.calendar_id,
                 &f.guests,
                 f.kmeet,
-                f.reminder,
+                &f.alarms,
             )
         }
         if series_part(self) != series_part(opened) {
@@ -683,6 +684,115 @@ impl Form {
     }
 }
 
+/// The units of a reminder line, with their minutes (the API takes no others).
+pub const ALARM_UNITS: [(&str, i64); 3] = [
+    ("min before", 1),
+    ("hours before", 60),
+    ("days before", 1440),
+];
+/// How a reminder line reaches you; a webhook is only shown (`AlarmField::fixed`).
+pub const ALARM_KINDS: [&str; 2] = ["Notification", "E-mail"];
+
+/// A reminder line of the editor, as typed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlarmField {
+    pub number: String,
+    /// Index in `ALARM_UNITS`.
+    pub unit: usize,
+    /// Index in `ALARM_KINDS`.
+    pub kind: usize,
+    /// The alarm it shows: its repeat (`snooze`) and webhook stay when the line is saved.
+    pub orig: Option<Alarm>,
+}
+
+impl AlarmField {
+    /// A new line: 10 minutes before, a notification.
+    pub fn new() -> AlarmField {
+        AlarmField {
+            number: "10".into(),
+            unit: 0,
+            kind: 0,
+            orig: None,
+        }
+    }
+
+    pub fn from_alarm(a: &Alarm) -> AlarmField {
+        let (number, unit) = minutes_in_units(a.minutes);
+        AlarmField {
+            number: number.to_string(),
+            unit: ALARM_UNITS
+                .iter()
+                .position(|(_, m)| *m == unit_minutes(unit))
+                .unwrap_or(0),
+            kind: usize::from(a.kind == AlarmKind::Email),
+            orig: Some(a.clone()),
+        }
+    }
+
+    /// Not editable here (a webhook): the text to show instead.
+    pub fn fixed(&self) -> Option<String> {
+        self.orig
+            .as_ref()
+            .filter(|a| a.kind == AlarmKind::Webhook)
+            .map(reminders::describe)
+    }
+
+    pub fn to_alarm(&self) -> Result<Alarm, String> {
+        if let Some(a) = self.orig.as_ref().filter(|a| a.kind == AlarmKind::Webhook) {
+            return Ok(a.clone());
+        }
+        let n: i64 = self
+            .number
+            .trim()
+            .parse()
+            .ok()
+            .filter(|n| (0..=9999).contains(n))
+            .ok_or_else(|| {
+                format!(
+                    "Reminder: “{}” is not a number of {}. Type a whole number.",
+                    self.number.trim(),
+                    ["minutes", "hours", "days"][self.unit.min(2)]
+                )
+            })?;
+        let kind = if self.kind == 1 {
+            AlarmKind::Email
+        } else {
+            AlarmKind::Display
+        };
+        // an e-mail keeps its repeat (set on the web); a notification never repeats
+        let snooze = self
+            .orig
+            .as_ref()
+            .filter(|o| o.kind == kind)
+            .and_then(|o| o.snooze.clone());
+        Ok(Alarm {
+            minutes: n * ALARM_UNITS[self.unit.min(2)].1,
+            kind,
+            snooze,
+            extra: None,
+        })
+    }
+}
+
+impl Default for AlarmField {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn unit_minutes(unit: &str) -> i64 {
+    match unit {
+        "day" => 1440,
+        "hour" => 60,
+        _ => 1,
+    }
+}
+
+/// The reminders of the lines, or the first line's mistake.
+pub fn alarms_of(fields: &[AlarmField]) -> Result<Vec<Alarm>, String> {
+    fields.iter().map(AlarmField::to_alarm).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -718,7 +828,7 @@ mod tests {
             rrule: rrule.map(str::to_string),
             meet_url: Some("https://kmeet.infomaniak.com/x".into()),
             attendees: vec![],
-            reminder_minutes: Some(5),
+            alarms: vec![Alarm::display(5)],
             exceptions: Default::default(),
         }
     }
@@ -781,7 +891,7 @@ mod tests {
         assert_eq!(out.title, "Daily sync");
         assert_eq!(out.server_id, Some(7));
         assert_eq!(out.meet_url, ev.meet_url);
-        assert_eq!(out.reminder_minutes, Some(5));
+        assert_eq!(out.alarms, vec![Alarm::display(5)]);
         assert_eq!(
             out.when,
             When::Timed {
@@ -1139,5 +1249,52 @@ mod tests {
         assert!(f
             .this_and_later(&opened, &ev, &first, &cet(), &[], None)
             .is_err());
+    }
+
+    #[test]
+    fn reminder_lines() {
+        let line = |n: &str, unit, kind| AlarmField {
+            number: n.into(),
+            unit,
+            kind,
+            orig: None,
+        };
+        assert_eq!(AlarmField::new().to_alarm(), Ok(Alarm::display(10)));
+        assert_eq!(line("2", 1, 0).to_alarm(), Ok(Alarm::display(120)));
+        let mail = line(" 1 ", 2, 1).to_alarm().unwrap();
+        assert_eq!((mail.minutes, mail.kind), (1440, AlarmKind::Email));
+        assert_eq!(line("0", 0, 0).to_alarm(), Ok(Alarm::display(0)));
+        assert!(line("x", 0, 0).to_alarm().is_err());
+        assert!(line("-5", 0, 0).to_alarm().is_err());
+        assert!(alarms_of(&[AlarmField::new(), line("", 1, 0)])
+            .unwrap_err()
+            .contains("hours"));
+
+        // shown in the largest unit; an e-mail keeps its repeat, unless it becomes a notification
+        let repeating = Alarm {
+            minutes: 2880,
+            kind: AlarmKind::Email,
+            snooze: Some("DAILY".into()),
+            extra: None,
+        };
+        let mut f = AlarmField::from_alarm(&repeating);
+        assert_eq!((f.number.as_str(), f.unit, f.kind), ("2", 2, 1));
+        assert_eq!(f.to_alarm(), Ok(repeating.clone()));
+        f.kind = 0;
+        assert_eq!(f.to_alarm(), Ok(Alarm::display(2880)));
+        let f = AlarmField::from_alarm(&Alarm::display(90));
+        assert_eq!((f.number.as_str(), f.unit), ("90", 0));
+
+        // a webhook is shown, not edited, and kept
+        let hook = Alarm {
+            minutes: 30,
+            kind: AlarmKind::Webhook,
+            snooze: None,
+            extra: Some("77".into()),
+        };
+        let f = AlarmField::from_alarm(&hook);
+        assert_eq!(f.fixed().as_deref(), Some("30 minutes before by webhook"));
+        assert_eq!(f.to_alarm(), Ok(hook));
+        assert_eq!(AlarmField::new().fixed(), None);
     }
 }

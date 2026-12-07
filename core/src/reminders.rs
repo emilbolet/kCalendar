@@ -1,57 +1,49 @@
-//! Which reminders are due. Reminders live on this computer only (`Event::reminder_minutes`):
-//! `None` = the default (timed events: the default from the preferences, `DEFAULT_MINUTES` unless
-//! changed; all-day events: none),
-//! `Some(-1)` = no reminder, `Some(m)` = m minutes before the start (all-day: before 00:00).
+//! Which reminders are due. They are the events' `alarms` (synced with kSuite); kCalendar shows the
+//! notification ones (`AlarmKind::Display`): e-mails and webhooks are Infomaniak's to send.
+//! An alarm is minutes before the start (all-day: before 00:00 of the first day).
 //!
 //! The app asks every half minute; a reminder is shown from its time until a little after the start
 //! (`LATE_*`), once: `Due::key` goes into `Store::set_fired`.
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 
-use crate::model::When;
+use crate::model::{minutes_in_units, Alarm, AlarmKind, When};
 use crate::recur;
 use crate::store::StoredEvent;
 
-pub const DEFAULT_MINUTES: i32 = 10;
-pub const NO_REMINDER: i32 = -1;
 /// After the start, a missed reminder is still shown for this long (the computer was asleep).
 const LATE_TIMED: i64 = 5;
 const LATE_ALL_DAY: i64 = 12 * 60;
+/// The most reminders an event can have (the web app's limit).
+pub const MAX_ALARMS: usize = 5;
 
-/// The editor's choices: value and label. `None` is the default (see [`default_label`]).
-pub const CHOICES: [(Option<i32>, &str); 10] = [
-    (None, "Default"),
-    (Some(NO_REMINDER), "No reminder"),
-    (Some(0), "At the start"),
-    (Some(5), "5 minutes before"),
-    (Some(10), "10 minutes before"),
-    (Some(15), "15 minutes before"),
-    (Some(30), "30 minutes before"),
-    (Some(60), "1 hour before"),
-    (Some(120), "2 hours before"),
-    (Some(1440), "1 day before"),
-];
-
-/// The choices for the preferences' default: `CHOICES` without "Default".
-pub fn default_choices() -> impl Iterator<Item = (i32, &'static str)> {
-    CHOICES.iter().filter_map(|&(v, l)| v.map(|v| (v, l)))
+/// "At the start", "15 minutes before", "1 hour before", "2 days before".
+pub fn label(minutes: i64) -> String {
+    let (n, unit) = minutes_in_units(minutes);
+    if n == 0 {
+        return "At the start".into();
+    }
+    format!("{n} {unit}{} before", if n == 1 { "" } else { "s" })
 }
 
-/// "Default (10 minutes before)", "Default (none)", for a timed event with the default `default`.
-pub fn default_label(default: i32) -> String {
-    if default < 0 {
-        "Default (none)".into()
-    } else {
-        format!("Default ({})", label(Some(default)))
+/// "15 minutes before", "1 day before by e-mail (again every hour)", "… by webhook".
+pub fn describe(a: &Alarm) -> String {
+    let mut s = label(a.minutes);
+    match a.kind {
+        AlarmKind::Display => {}
+        AlarmKind::Email => s.push_str(" by e-mail"),
+        AlarmKind::Webhook => s.push_str(" by webhook"),
     }
-}
-
-/// Label for a value, also one not in `CHOICES` (set by an older version, say).
-pub fn label(minutes: Option<i32>) -> String {
-    match CHOICES.iter().find(|(v, _)| *v == minutes) {
-        Some((_, l)) => l.to_string(),
-        None => format!("{} minutes before", minutes.unwrap_or_default()),
+    let again = match a.snooze.as_deref() {
+        Some("HOURLY") => " (again every hour)",
+        Some("DAILY") => " (again every day)",
+        Some("WEEKLY") => " (again every week)",
+        _ => "",
+    };
+    if a.kind != AlarmKind::Display {
+        s.push_str(again);
     }
+    s
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -67,13 +59,11 @@ pub struct Due {
     pub day: NaiveDate,
 }
 
-/// Reminders due at `now`, in the local zone `zone`, that `fired` does not know yet. `default` is
-/// the minutes for timed events with the default reminder (`NO_REMINDER` for none).
+/// Reminders due at `now`, in the local zone `zone`, that `fired` does not know yet.
 pub fn due<Z: TimeZone>(
     events: &[StoredEvent],
     now: DateTime<Utc>,
     zone: &Z,
-    default: i32,
     fired: impl Fn(&str) -> bool,
 ) -> Vec<Due> {
     let today = now.with_timezone(zone).date_naive();
@@ -82,25 +72,32 @@ pub fn due<Z: TimeZone>(
     let mut out = Vec::new();
     for row in events.iter().filter(|r| !r.deleted) {
         let ev = &row.event;
+        let mut minutes: Vec<i64> = ev
+            .alarms
+            .iter()
+            .filter(|a| a.kind == AlarmKind::Display)
+            .map(|a| a.minutes.max(0))
+            .collect();
+        if minutes.is_empty() {
+            continue;
+        }
+        minutes.sort_unstable();
+        minutes.dedup();
         for when in recur::occurrences(ev, from, to, zone) {
             let all_day = matches!(when, When::AllDay { .. });
-            let minutes = match ev.reminder_minutes {
-                Some(m) => m,
-                None if all_day => NO_REMINDER,
-                None => default,
-            };
-            if minutes < 0 {
-                continue;
-            }
             let (start, end) = match &when {
                 When::Timed { start, end, .. } => (*start, *end),
                 When::AllDay { start, end } => (midnight(*start, zone), midnight(*end, zone)),
             };
-            let trigger = start - Duration::minutes(minutes as i64);
             let late = start + Duration::minutes(if all_day { LATE_ALL_DAY } else { LATE_TIMED });
-            if now < trigger || now > late {
+            // the latest one due: an earlier one passed unseen (asleep) is not shown as well
+            let Some(minutes) = minutes
+                .iter()
+                .copied()
+                .find(|m| now >= start - Duration::minutes(*m) && now <= late)
+            else {
                 continue;
-            }
+            };
             let key = format!("{}|{}|{minutes}", row.local_id, start.timestamp());
             if fired(&key) {
                 continue;
@@ -160,7 +157,7 @@ mod tests {
     use crate::model::Event;
     use chrono_tz::Europe::Copenhagen;
 
-    fn row(id: i64, when: When, reminder: Option<i32>) -> StoredEvent {
+    fn row(id: i64, when: When, alarms: Vec<Alarm>) -> StoredEvent {
         StoredEvent {
             local_id: id,
             event: Event {
@@ -173,7 +170,7 @@ mod tests {
                 rrule: None,
                 meet_url: None,
                 attendees: vec![],
-                reminder_minutes: reminder,
+                alarms,
                 exceptions: Default::default(),
             },
             server_raw: None,
@@ -198,93 +195,101 @@ mod tests {
         }
     }
 
-    fn keys(evs: &[StoredEvent], now: DateTime<Utc>) -> Vec<i64> {
-        due(evs, now, &Copenhagen, DEFAULT_MINUTES, |_| false)
-            .iter()
-            .map(|d| d.local_id)
-            .collect()
+    fn now(evs: &[StoredEvent], t: DateTime<Utc>) -> Vec<Due> {
+        due(evs, t, &Copenhagen, |_| false)
+    }
+
+    fn keys(evs: &[StoredEvent], t: DateTime<Utc>) -> Vec<i64> {
+        now(evs, t).iter().map(|d| d.local_id).collect()
     }
 
     #[test]
-    fn default_ten_minutes_before_timed_events() {
-        let evs = [row(1, timed(7, 10), None)];
+    fn a_notification_before_a_timed_event() {
+        let evs = [row(1, timed(7, 10), vec![Alarm::display(10)])];
         assert!(keys(&evs, at(7, 9, 49)).is_empty());
-        let d = due(&evs, at(7, 9, 50), &Copenhagen, DEFAULT_MINUTES, |_| false);
+        let d = now(&evs, at(7, 9, 50));
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].body, "10:00–11:00 · in 10 min\nRoom 2");
         assert_eq!(d[0].day, NaiveDate::from_ymd_opt(2026, 12, 7).unwrap());
         // still shown just after the start (woke from sleep), not later
-        assert_eq!(
-            due(&evs, at(7, 10, 3), &Copenhagen, DEFAULT_MINUTES, |_| false)[0].body,
-            "10:00–11:00 · now\nRoom 2"
-        );
+        assert_eq!(now(&evs, at(7, 10, 3))[0].body, "10:00–11:00 · now\nRoom 2");
         assert!(keys(&evs, at(7, 10, 6)).is_empty());
     }
 
     #[test]
-    fn own_minutes_none_and_fired() {
+    fn no_alarm_no_reminder_and_only_notifications() {
+        let email = Alarm {
+            kind: AlarmKind::Email,
+            ..Alarm::display(60)
+        };
         let evs = [
-            row(1, timed(7, 10), Some(60)),
-            row(2, timed(7, 10), Some(NO_REMINDER)),
+            row(1, timed(7, 10), vec![]),
+            row(2, timed(7, 10), vec![email]),
         ];
-        assert_eq!(keys(&evs, at(7, 9, 0)), [1]);
-        let d = due(&evs, at(7, 9, 0), &Copenhagen, DEFAULT_MINUTES, |_| false);
-        assert_eq!(d[0].body, "10:00–11:00 · in 1 h\nRoom 2");
-        let key = d[0].key.clone();
-        assert!(due(&evs, at(7, 9, 1), &Copenhagen, DEFAULT_MINUTES, |k| k
-            == key)
-        .is_empty());
+        assert!(keys(&evs, at(7, 9, 59)).is_empty());
     }
 
     #[test]
-    fn all_day_only_when_asked() {
+    fn each_of_several_fires_once() {
+        let evs = [row(
+            1,
+            timed(7, 10),
+            vec![Alarm::display(10), Alarm::display(60)],
+        )];
+        let hour = now(&evs, at(7, 9, 0));
+        assert_eq!(hour[0].body, "10:00–11:00 · in 1 h\nRoom 2");
+        let key = hour[0].key.clone();
+        assert!(due(&evs, at(7, 9, 1), &Copenhagen, |k| k == key).is_empty());
+        // the 10-minute one is another reminder
+        let ten = due(&evs, at(7, 9, 50), &Copenhagen, |k| k == key);
+        assert_eq!(ten.len(), 1);
+        assert_ne!(ten[0].key, key);
+    }
+
+    #[test]
+    fn all_day_counts_from_midnight() {
         let day = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
         let all_day = When::AllDay {
             start: day(8),
             end: day(9),
         };
-        let evs = [row(1, all_day.clone(), None), row(2, all_day, Some(1440))];
-        // 1 day before: 7 December 00:00 local
+        let evs = [
+            row(1, all_day.clone(), vec![]),
+            row(2, all_day.clone(), vec![Alarm::display(1440)]),
+            // 900 = 15 h before = 09:00 the day before (as the web app sets it)
+            row(3, all_day, vec![Alarm::display(900)]),
+        ];
         assert!(keys(&evs, at(6, 23, 59)).is_empty());
         assert_eq!(keys(&evs, at(7, 0, 0)), [2]);
-        assert_eq!(keys(&evs, at(8, 11, 0)), [2]);
+        assert_eq!(keys(&evs, at(7, 9, 0)), [2, 3]);
+        assert_eq!(keys(&evs, at(8, 11, 0)), [2, 3]);
         assert!(keys(&evs, at(8, 12, 1)).is_empty());
     }
 
     #[test]
     fn every_occurrence_of_a_series() {
-        let mut r = row(1, timed(1, 10), None);
+        let mut r = row(1, timed(1, 10), vec![Alarm::display(10)]);
         r.event.rrule = Some("FREQ=DAILY".into());
-        let a = due(
-            &[r.clone()],
-            at(7, 9, 55),
-            &Copenhagen,
-            DEFAULT_MINUTES,
-            |_| false,
-        );
-        let b = due(&[r], at(8, 9, 55), &Copenhagen, DEFAULT_MINUTES, |_| false);
+        let a = now(&[r.clone()], at(7, 9, 55));
+        let b = now(&[r], at(8, 9, 55));
         assert_eq!((a.len(), b.len()), (1, 1));
         assert_ne!(a[0].key, b[0].key);
     }
 
     #[test]
     fn labels() {
-        assert_eq!(label(Some(15)), "15 minutes before");
-        assert_eq!(label(Some(45)), "45 minutes before");
-        assert_eq!(default_label(30), "Default (30 minutes before)");
-        assert_eq!(default_label(NO_REMINDER), "Default (none)");
-        assert_eq!(default_choices().count(), CHOICES.len() - 1);
-    }
-
-    #[test]
-    fn the_default_comes_from_the_preferences() {
-        let evs = [row(1, timed(7, 10), None)];
-        let at_930 = |default| due(&evs, at(7, 9, 30), &Copenhagen, default, |_| false).len();
-        assert_eq!(at_930(30), 1);
-        assert_eq!(at_930(DEFAULT_MINUTES), 0);
-        assert_eq!(
-            due(&evs, at(7, 10, 0), &Copenhagen, NO_REMINDER, |_| false).len(),
-            0
-        );
+        assert_eq!(label(0), "At the start");
+        assert_eq!(label(15), "15 minutes before");
+        assert_eq!(label(1), "1 minute before");
+        assert_eq!(label(60), "1 hour before");
+        assert_eq!(label(90), "90 minutes before");
+        assert_eq!(label(2880), "2 days before");
+        let mail = Alarm {
+            kind: AlarmKind::Email,
+            snooze: Some("HOURLY".into()),
+            ..Alarm::display(1440)
+        };
+        assert_eq!(describe(&mail), "1 day before by e-mail (again every hour)");
+        assert_eq!(describe(&Alarm::display(10)), "10 minutes before");
     }
 }

@@ -113,6 +113,21 @@ impl InfomaniakApi {
         self.call("GET", "/2/profile", &[], None)
     }
 
+    /// The account's default reminders for new events (`data.default_reminders[]`, read shape with
+    /// `type` for `action`): see docs/infomaniak-api.md, Reminders.
+    pub fn default_reminders(&self) -> ApiResult<Vec<Value>> {
+        let data = self.call(
+            "GET",
+            "/1/calendar/user",
+            &[("with", "default_reminders")],
+            None,
+        )?;
+        Ok(data["default_reminders"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default())
+    }
+
     /// The calendar list is `data.calendars[]` in the docs; accept a bare `data[]` too.
     pub fn calendars(&self) -> ApiResult<Vec<Value>> {
         let data = self.call("GET", "/1/calendar/pim/calendar", &[], None)?;

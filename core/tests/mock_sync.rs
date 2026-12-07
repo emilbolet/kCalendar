@@ -6,7 +6,7 @@ use std::process::{Child, Command, Stdio};
 
 use chrono::{Duration, Utc};
 use kcalendar_core::api::InfomaniakApi;
-use kcalendar_core::model::{build_attendees, Event, KmeetOptions, When};
+use kcalendar_core::model::{build_attendees, Alarm, AlarmKind, Event, KmeetOptions, When};
 use kcalendar_core::store::{PushRequest, Store};
 use kcalendar_core::sync::{run_once, run_with};
 
@@ -94,7 +94,7 @@ fn pull_then_push_create_update_delete() {
         rrule: None,
         meet_url: None,
         attendees: vec![],
-        reminder_minutes: Some(5),
+        alarms: vec![Alarm::display(5)],
         exceptions: Default::default(),
     };
     let id = store.save_local(None, &ev).unwrap();
@@ -103,20 +103,101 @@ fn pull_then_push_create_update_delete() {
     assert!(!row.dirty, "{:?}", row.error);
     let sid = row.event.server_id.expect("got a server id");
 
-    // push: update, local-only field kept
+    // push: update, the reminder kept
     let mut changed = row.event.clone();
     changed.title = "Renamed".into();
     store.save_local(Some(id), &changed).unwrap();
     run_once(&store, &api).unwrap();
     let row = store.by_server_id(sid).unwrap().unwrap();
     assert_eq!(row.event.title, "Renamed");
-    assert_eq!(row.event.reminder_minutes, Some(5));
+    assert_eq!(row.event.alarms, vec![Alarm::display(5)]);
     assert!(!row.dirty);
 
     // push: delete
     store.delete_local(row.local_id).unwrap();
     run_once(&store, &api).unwrap();
     assert!(store.by_server_id(sid).unwrap().is_none());
+}
+
+/// Reminders are kSuite's `alarms`: read, sent back in the write shape (the read shape is refused:
+/// before 0.6 every change to an event with a reminder failed), and never lost by a PUT.
+#[test]
+fn reminders_sync_both_ways() {
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let store = Store::open_in_memory().unwrap();
+    run_once(&store, &api).unwrap();
+    assert_eq!(
+        store.default_alarms().unwrap(),
+        vec![Alarm::display(10)],
+        "the account's default reminders"
+    );
+    let dentist = store
+        .events()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.event.title == "Dentist")
+        .unwrap();
+    let email = Alarm {
+        minutes: 1440,
+        kind: AlarmKind::Email,
+        snooze: Some("HOURLY".into()),
+        extra: None,
+    };
+    assert_eq!(
+        dentist.event.alarms,
+        vec![Alarm::display(60), email.clone()]
+    );
+
+    // a change elsewhere on the event keeps the reminders
+    let sid = dentist.event.server_id.unwrap();
+    let mut ev = dentist.event.clone();
+    ev.title = "Dentist (moved)".into();
+    store.save_local(Some(dentist.local_id), &ev).unwrap();
+    run_once(&store, &api).unwrap();
+    let row = store.by_server_id(sid).unwrap().unwrap();
+    assert!(row.error.is_none(), "{:?}", row.error);
+    assert!(!row.dirty);
+    let server = api.event(sid).unwrap();
+    assert_eq!(server["title"], "Dentist (moved)");
+    assert_eq!(server["alarms"].as_array().unwrap().len(), 2);
+
+    // changed here: on the server
+    let mut ev = row.event.clone();
+    ev.alarms = vec![Alarm::display(0), email];
+    store.save_local(Some(row.local_id), &ev).unwrap();
+    run_once(&store, &api).unwrap();
+    let server = api.event(sid).unwrap();
+    assert_eq!(server["alarms"][0]["minutesBefore"], 0);
+    assert_eq!(server["alarms"][1]["snooze"], "HOURLY");
+
+    // changed on the server (the web app): here
+    let mut body = Event::from_api(&server)
+        .unwrap()
+        .to_api(Some(&server))
+        .unwrap();
+    body["alarms"] = serde_json::json!([{"uuid": "", "number": 2, "unit": "hour", "type": "DISPLAY",
+                                         "type_extra": null, "snooze": null}]);
+    api.update_event(sid, &body).unwrap();
+    // and the account's defaults
+    ureq::put(&format!("{}/_mock/default_reminders", mock.url))
+        .set("Authorization", "Bearer test-token")
+        .send_json(serde_json::json!([]))
+        .unwrap();
+    run_once(&store, &api).unwrap();
+    let row = store.by_server_id(sid).unwrap().unwrap();
+    assert_eq!(row.event.alarms, vec![Alarm::display(120)]);
+    assert!(store.default_alarms().unwrap().is_empty());
+
+    // all removed here: none there
+    let mut ev = row.event.clone();
+    ev.alarms.clear();
+    store.save_local(Some(row.local_id), &ev).unwrap();
+    run_once(&store, &api).unwrap();
+    assert_eq!(api.event(sid).unwrap()["alarms"], serde_json::json!([]));
 }
 
 /// A series that began long before the sync window still has occurrences in it. When it is deleted on
@@ -145,7 +226,7 @@ fn old_series_deleted_on_server_goes_away() {
         rrule: Some("FREQ=WEEKLY".into()),
         meet_url: None,
         attendees: vec![],
-        reminder_minutes: None,
+        alarms: vec![],
         exceptions: Default::default(),
     };
     let sid = api.create_event(&series.to_api(None).unwrap()).unwrap();
@@ -197,7 +278,7 @@ fn meeting(title: &str) -> Event {
         rrule: None,
         meet_url: None,
         attendees: vec![],
-        reminder_minutes: None,
+        alarms: vec![],
         exceptions: Default::default(),
     }
 }
@@ -369,7 +450,7 @@ fn browsed_months_outside_the_window_are_synced() {
         rrule: None,
         meet_url: None,
         attendees: vec![],
-        reminder_minutes: None,
+        alarms: vec![],
         exceptions: Default::default(),
     };
     let id = maker.save_local(None, &far).unwrap();
@@ -456,7 +537,7 @@ fn empty_location_and_null_fields_are_accepted() {
         rrule: None,
         meet_url: None,
         attendees: vec![],
-        reminder_minutes: None,
+        alarms: vec![],
         exceptions: Default::default(),
     };
     let id = store.save_local(None, &ev).unwrap();

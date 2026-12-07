@@ -17,6 +17,81 @@ export struct Day {
     day: int,
 }
 
+// a reminder line (Rust: editor::AlarmField): number, unit (minutes / hours / days), how (notification /
+// e-mail); `fixed` = the text of one this window cannot edit (a webhook made on the web)
+export struct ReminderRow {
+    number: string,
+    unit: int,
+    kind: int,
+    fixed: string,
+}
+
+// a small round "×" button
+component RemoveButton inherits Rectangle {
+    callback clicked();
+    width: 22px;
+    height: 22px;
+    border-radius: 11px;
+    background: ta.has-hover ? Palette.foreground.transparentize(0.88) : transparent;
+    Text {
+        text: "×";
+        color: Palette.foreground;
+        opacity: 0.7;
+        font-size: 12px;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+component ReminderLine inherits VerticalLayout {
+    in property <ReminderRow> line;
+    in property <[string]> units;
+    in property <[string]> kinds;
+    callback changed(string, int, int);
+    callback remove();
+    if root.line.fixed != "": HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.line.fixed;
+            color: Palette.foreground;
+            font-size: 13px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            RemoveButton { clicked => { root.remove(); } }
+        }
+    }
+    if root.line.fixed == "": HorizontalLayout {
+        spacing: 6px;
+        num := LineEdit {
+            text: root.line.number;
+            input-type: number;
+            width: 56px;
+            edited(t) => { root.changed(t, unit.current-index, kind.current-index); }
+        }
+        // the styles' combo boxes are wide by default: the line must fit the window's 460 px
+        unit := ComboBox {
+            width: 136px;
+            model: root.units;
+            current-index: root.line.unit;
+            selected => { root.changed(num.text, unit.current-index, kind.current-index); }
+        }
+        kind := ComboBox {
+            model: root.kinds;
+            current-index: root.line.kind;
+            min-width: 110px;
+            horizontal-stretch: 1;
+            selected => { root.changed(num.text, unit.current-index, kind.current-index); }
+        }
+        VerticalLayout {
+            alignment: center;
+            RemoveButton { clicked => { root.remove(); } }
+        }
+    }
+}
+
 component Hint inherits Text {
     color: Palette.foreground;
     opacity: 0.65;
@@ -138,8 +213,14 @@ export component EditorWindow inherits Window {
     callback guest-add();
     callback guest-picked(int);
     callback guest-removed(int);
-    in property <[string]> reminder-options;
-    in-out property <int> reminder-index;
+    // reminders (kSuite's alarms): lines, the choices of their combo boxes, room for another
+    in property <[ReminderRow]> reminders;
+    in property <[string]> reminder-units;
+    in property <[string]> reminder-kinds;
+    in property <bool> can-add-reminder;
+    callback reminder-changed(int, string, int, int);
+    callback reminder-added();
+    callback reminder-removed(int);
     // "This is a repeating event: ..." when editing a series
     in property <string> note;
     in property <string> error;
@@ -448,20 +529,33 @@ export component EditorWindow inherits Window {
                         }
                     }
                     Row {
-                        Label { text: "Reminder"; }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            ComboBox {
-                                model: root.reminder-options;
-                                current-index <=> root.reminder-index;
+                        Label {
+                            text: "Reminders";
+                            vertical-alignment: top;
+                        }
+                        VerticalLayout {
+                            spacing: 4px;
+                            for r[i] in root.reminders: ReminderLine {
+                                line: r;
+                                units: root.reminder-units;
+                                kinds: root.reminder-kinds;
+                                changed(n, u, k) => { root.reminder-changed(i, n, u, k); }
+                                remove => { root.reminder-removed(i); }
                             }
-                            Text {
-                                text: "on this computer";
-                                color: Palette.foreground;
-                                opacity: 0.65;
-                                font-size: 12px;
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                if root.can-add-reminder: Button {
+                                    text: root.reminders.length == 0 ? "Add a reminder" : "Add another";
+                                    clicked => { root.reminder-added(); }
+                                }
+                                Text {
+                                    text: root.reminders.length == 0 ? "No reminder" : "";
+                                    color: Palette.foreground;
+                                    opacity: 0.65;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
                             }
                         }
                     }

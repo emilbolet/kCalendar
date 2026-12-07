@@ -281,13 +281,13 @@ fn refresh(ui: &AppWindow, state: &mut State) {
 }
 
 /// The details card's data for one occurrence.
-fn card(row: &StoredEvent, occ: &When, cals: &[Calendar], default_reminder: i32) -> Details {
+fn card(row: &StoredEvent, occ: &When, cals: &[Calendar]) -> Details {
     let color = cals
         .iter()
         .find(|c| c.id == row.event.calendar_id)
         .map(|c| week::parse_color(&c.color))
         .unwrap_or(week::FALLBACK_COLOR);
-    let d = details::details(row, occ, cals, color, default_reminder);
+    let d = details::details(row, occ, cals, color);
     let people: Vec<Person> = d
         .people
         .into_iter()
@@ -695,10 +695,7 @@ fn main() -> Result<()> {
                 return;
             };
             match (s.store.event(id), s.store.calendars()) {
-                (Ok(Some(row)), Ok(cals)) => {
-                    let default = s.settings.borrow().default_reminder;
-                    ui.set_details(card(&row, &when, &cals, default))
-                }
+                (Ok(Some(row)), Ok(cals)) => ui.set_details(card(&row, &when, &cals)),
                 (Err(e), _) | (_, Err(e)) => log::error!("cannot read event {id}: {e:#}"),
                 (Ok(None), _) => log::warn!("event {id} is gone"),
             }
@@ -775,16 +772,12 @@ fn main() -> Result<()> {
             Ok(())
         })
     };
-    let hooks = {
-        let settings = settings.clone();
-        Rc::new(move || Hooks {
-            on_save: on_save.clone(),
-            on_save_one: on_save_one.clone(),
-            on_save_later: on_save_later.clone(),
-            on_delete: on_delete.clone(),
-            default_reminder: settings.borrow().default_reminder,
-        })
-    };
+    let hooks = Rc::new(move || Hooks {
+        on_save: on_save.clone(),
+        on_save_one: on_save_one.clone(),
+        on_save_later: on_save_later.clone(),
+        on_delete: on_delete.clone(),
+    });
     // the address book and the account, for the editor's participants
     let people = {
         let store = store.clone();
@@ -808,12 +801,13 @@ fn main() -> Result<()> {
 
     // a new event from `start` to `end` (None: the default length); `meeting`: with a kMeet room
     let create: Rc<dyn Fn(NaiveDateTime, Option<NaiveDateTime>, bool)> = {
-        let (weak, editors, hooks, writable, people) = (
+        let (weak, editors, hooks, writable, people, store) = (
             ui.as_weak(),
             editors.clone(),
             hooks.clone(),
             writable.clone(),
             people.clone(),
+            store.clone(),
         );
         Rc::new(move |start, end, meeting| {
             let cals = writable();
@@ -831,6 +825,11 @@ fn main() -> Result<()> {
                 occurrence: None,
             };
             let mut form = Form::new_at(start, cal.id);
+            // the account's default reminders (kSuite settings), as the web app does
+            form.alarms = store.default_alarms().unwrap_or_else(|e| {
+                log::error!("cannot read the default reminders: {e:#}");
+                vec![]
+            });
             if let Some(end) = end.filter(|e| *e > start) {
                 form.end_date = end.date();
                 form.end_time = editor::fmt_time(end.time());
@@ -1193,8 +1192,8 @@ fn main() -> Result<()> {
     // reminders: a first look soon after the start, then every half minute
     let _ = store.prune_fired(Local::now().timestamp() - 14 * 24 * 3600);
     let check: Rc<dyn Fn()> = {
-        let (weak, store, settings) = (ui.as_weak(), store.clone(), settings.clone());
-        Rc::new(move || check_reminders(&store, &weak, settings.borrow().default_reminder))
+        let (weak, store) = (ui.as_weak(), store.clone());
+        Rc::new(move || check_reminders(&store, &weak))
     };
     slint::Timer::single_shot(std::time::Duration::from_secs(3), {
         let check = check.clone();
@@ -1317,8 +1316,8 @@ fn sync_interval(s: &Settings) -> std::time::Duration {
     std::time::Duration::from_secs(60 * s.sync_minutes as u64)
 }
 
-/// Shows the reminders that are due and not shown yet. `default`: minutes for "Default".
-fn check_reminders(store: &Store, ui: &slint::Weak<AppWindow>, default: i32) {
+/// Shows the reminders that are due and not shown yet.
+fn check_reminders(store: &Store, ui: &slint::Weak<AppWindow>) {
     let events = match store.events() {
         Ok(e) => e,
         Err(e) => {
@@ -1328,9 +1327,7 @@ fn check_reminders(store: &Store, ui: &slint::Weak<AppWindow>, default: i32) {
     };
     let now = chrono::Utc::now();
     // a database error counts as "shown": better a missed reminder than one every half minute
-    let due = reminders::due(&events, now, &Local, default, |k| {
-        store.was_fired(k).unwrap_or(true)
-    });
+    let due = reminders::due(&events, now, &Local, |k| store.was_fired(k).unwrap_or(true));
     for d in due {
         if let Err(e) = store.set_fired(&d.key, now.timestamp()) {
             log::error!("reminders: {e:#}");

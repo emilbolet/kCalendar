@@ -292,7 +292,7 @@ mod tests {
                 rrule: None,
                 meet_url: None,
                 attendees: vec![],
-                reminder_minutes: None,
+                alarms: vec![],
                 exceptions: Default::default(),
             },
             server_raw: None,

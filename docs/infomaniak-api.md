@@ -26,6 +26,7 @@ Responses are wrapped: `{"result": "success", "data": ...}`. Errors:
 | POST | `/1/calendar/pim/event` | create, returns `data.id` |
 | PUT | `/1/calendar/pim/event/{id}` | full update (send all fields, see `Event.to_api`) |
 | DELETE | `/1/calendar/pim/event/{id}?calendar_id=` | body `{"notifyAttendees": true, "imip_request": true}` to notify |
+| GET | `/1/calendar/user?with=default_reminders` | `data.default_reminders[]`: the account's reminders for new events (see Reminders) |
 | GET | `/1/calendar/pim/contact/all?with=emails` | `data[]` with `id`, `name`, `emails[]` |
 | POST | `/1/kmeet/rooms` | creates room + calendar event. Returns `hostname`, `name` (room URL = `https://{hostname}/{name}`), `event_id` |
 
@@ -37,7 +38,7 @@ There is no DELETE for kMeet rooms: delete the calendar event instead.
 `timezone_start`, `timezone_end`, `fullday` (bool, all-day uses `00:00:00` and an exclusive end), `freebusy` (`busy`),
 `type` (`event`), `rrule` (RFC 5545 without `RRULE:`; `""` removes it), `location`, `meet_room_url`,
 `attendees[]` (`className: "Attendee"`, `address`, `name`, `state`, `organizer`, optional `contactId`),
-`notifyAttendees`. Update only: `id`, `private`, `color`, `alarms`, `attachments`,
+`notifyAttendees`, `alarms` (see Reminders). Update only: `id`, `private`, `color`, `attachments`,
 `bookable_resource_id`, `parent_updated: false`, `imip_request: false`.
 
 Attendee `state`: `ACCEPTED`, `DECLINED`, `TENTATIVE`, `NEEDS-ACTION`. The organizer is added automatically
@@ -141,6 +142,32 @@ all-day event and dragging it, a meeting with a kMeet room, deleting each one (t
   - Other endpoints seen there: `POST /pim/event/{id}/restore` (`recurrence_id`), `POST
     /pim/event/{id}/reply` (`reply`, `message`, `recurrence_id`), `GET /pim/calendar/meet-room`.
 
+## Reminders (`alarms`), tried against the real API (2026-12-07, throw-away events, deleted afterwards)
+
+Format from the web app's JS (calendar.infomaniak.com `main.*.js` / `937.*.js`), then checked:
+
+- **Read** (GET, list and single, and the POST/PUT answers): `alarms: [{"minutesBefore": 15, "action":
+  "DISPLAY", "snooze": null, "extra": null, "uuid": "…", "date": null, "next": null, "uuidRelated":
+  null, "acknowledged": null, "iGlobalUserCode": …}]`.
+- **Write** (POST/PUT): `alarms: [{"uuid": "", "number": 15, "unit": "minute", "type": "DISPLAY",
+  "type_extra": null, "snooze": null}]`. `unit`: only `minute`, `hour`, `day` (`week` → 422).
+  The web app picks the largest unit that divides the minutes (1440 → 1 day, 90 → 90 minutes);
+  `number: 0` = at the start. Each PUT gives every alarm a new `uuid`, sent ones too.
+- **The read shape sent back is refused**: 422 `alarms.0.number field is required`. So a PUT that
+  echoes the server copy's alarms fails (kCalendar before 0.6 did exactly that).
+- **A PUT without `alarms` deletes them all** (as does `alarms: []`). Every PUT must send the list.
+- `action`/`type`: `DISPLAY` (a notification: the apps show it; the web app only while open),
+  `EMAIL` (Infomaniak sends it), `WEBHOOK` (`type_extra` / `extra` = the webhook's id), `SMS` exists in
+  the JS but is not offered. `snooze` (`NOSNOOZE`/null, `HOURLY`, `DAILY`, `WEEKLY`): repeat until
+  acknowledged, e-mail and webhook only (the web sends null for DISPLAY).
+- The web form allows 5 alarms (the server error text says 10: `maximum_alarm_reached`).
+- All-day events: `minutesBefore` counts from 00:00 of the first day (900 = 09:00 the day before).
+- Alarms belong to the whole series (no per-occurrence alarms seen).
+- **Default reminders** (the web settings): `GET /1/calendar/user?with=default_reminders` →
+  `data.default_reminders[]` of `{"minutesBefore", "type", "extra"}`; the web app gives them to new
+  events. The web saves them with `PUT /api/user/preference` (`default_reminders`); kCalendar only
+  reads them (not tried). `/1/calendar/pim/user` answers 401.
+
 ## Tasks (to-dos), tried against the real API (2026-12-06, throw-away tasks, deleted afterwards)
 
 - **What the web app does** (its JS): a task is an event with `"type": "todo"` (other types:
@@ -212,4 +239,3 @@ all-day event and dragging it, a meeting with a kMeet room, deleting each one (t
 - Whether the calendar list is `data.calendars[]` or `data[]` (`api.calendars` accepts both).
 - UNTIL: written as `UNTIL=YYYYMMDDT235959Z` (the day before the cut), as the Python app did against
   the real API. Read leniently: a bare date or a wall clock without `Z` is normalised to UTC.
-- `alarms` format (`[]` in the probe; preserved as-is, not interpreted).

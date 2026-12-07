@@ -6,14 +6,17 @@ use std::rc::Rc;
 use anyhow::Result;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
 use kcalendar_core::model::{Calendar, Contact, Event, KmeetOptions, OccurrenceOp, Profile, When};
+use kcalendar_core::recur;
 use kcalendar_core::store::PushRequest;
-use kcalendar_core::{recur, reminders};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::editor::{guest_line, repeat_labels, suggestions, typed_addresses, Ends, Form, Repeat};
+use crate::editor::{
+    alarms_of, guest_line, repeat_labels, suggestions, typed_addresses, AlarmField, Ends, Form,
+    Repeat, ALARM_KINDS, ALARM_UNITS,
+};
 use crate::view::{first_of_month, Nav, View};
 use crate::week::monday_of;
-use crate::{color_of, minical, week, Day, EditorWindow, Guest, MiniDay};
+use crate::{color_of, minical, week, Day, EditorWindow, Guest, MiniDay, ReminderRow};
 
 /// What is being edited: a new event, or a stored one (through one occurrence when it repeats).
 pub struct Target {
@@ -38,6 +41,8 @@ pub struct Editor {
     /// Participants' addresses as shown, and the contact suggestions shown (addresses).
     guests: Vec<String>,
     suggested: Vec<String>,
+    /// The reminder lines as typed.
+    alarms: Vec<AlarmField>,
     /// The calendars offered, in the order of the combo box: writable ones only.
     cals: Vec<Calendar>,
     last_start: Option<NaiveDateTime>,
@@ -59,7 +64,32 @@ impl Editor {
         }
         let mut f = read_form(&self.win, &self.cals);
         f.guests = self.guests.clone();
+        match alarms_of(&self.alarms) {
+            Ok(a) => f.alarms = a,
+            Err(msg) => {
+                self.win.set_error(msg.into());
+                return None;
+            }
+        }
         Some(f)
+    }
+
+    /// The reminder lines, after one came or went (typing changes only `alarms`: a new model would
+    /// take the focus away).
+    fn show_alarms(&self) {
+        let rows: Vec<ReminderRow> = self
+            .alarms
+            .iter()
+            .map(|a| ReminderRow {
+                number: a.number.clone().into(),
+                unit: a.unit as i32,
+                kind: a.kind as i32,
+                fixed: a.fixed().unwrap_or_default().into(),
+            })
+            .collect();
+        self.win.set_reminders(ModelRc::new(VecModel::from(rows)));
+        self.win
+            .set_can_add_reminder(self.alarms.len() < kcalendar_core::reminders::MAX_ALARMS);
     }
 
     /// Saves `f` as the event (for a series: every occurrence). Nothing changed: nothing saved.
@@ -210,8 +240,6 @@ pub struct Hooks {
     pub on_save_one: OnSaveOne,
     pub on_save_later: OnSaveLater,
     pub on_delete: OnDelete,
-    /// Minutes for the "Default" reminder of timed events (the preferences).
-    pub default_reminder: i32,
 }
 
 /// The one editor window there is at a time.
@@ -274,20 +302,7 @@ fn read_form(win: &EditorWindow, cals: &[Calendar]) -> Form {
             e2ee: win.get_k_e2ee(),
         },
         notify: win.get_notify(),
-        reminder: reminder_value(win.get_reminder_index(), &win.get_reminder_options()),
-    }
-}
-
-/// The reminder chosen: one of `CHOICES`, or the extra value appended after them.
-fn reminder_value(index: i32, options: &ModelRc<SharedString>) -> Option<i32> {
-    use slint::Model;
-    let i = index.max(0) as usize;
-    match reminders::CHOICES.get(i) {
-        Some((v, _)) => *v,
-        // "45 minutes before": read the number back
-        None => options
-            .row_data(i)
-            .and_then(|l| l.split_whitespace().next().and_then(|n| n.parse().ok())),
+        alarms: vec![], // kept by the Editor
     }
 }
 
@@ -298,8 +313,7 @@ fn write_end(win: &EditorWindow, f: &Form) {
     win.set_repeat_options(strings(repeat_labels(f.start_date)));
 }
 
-/// `default_reminder`: the preferences' minutes for "Default" (timed events).
-fn write_form(win: &EditorWindow, f: &Form, cals: &[Calendar], default_reminder: i32) {
+fn write_form(win: &EditorWindow, f: &Form, cals: &[Calendar]) {
     win.set_calendars(strings(cals.iter().map(|c| c.display_name())));
     win.set_calendar_colors(ModelRc::new(VecModel::from(
         cals.iter()
@@ -333,18 +347,8 @@ fn write_form(win: &EditorWindow, f: &Form, cals: &[Calendar], default_reminder:
     win.set_k_password(f.kmeet_options.password);
     win.set_k_muted(f.kmeet_options.muted);
     win.set_k_e2ee(f.kmeet_options.e2ee);
-    // the choices, plus the event's own value when it is not one of them
-    let mut values: Vec<Option<i32>> = reminders::CHOICES.iter().map(|(v, _)| *v).collect();
-    if !values.contains(&f.reminder) {
-        values.push(f.reminder);
-    }
-    // all-day events have no reminder by default
-    win.set_reminder_options(strings(values.iter().map(|v| match v {
-        None if f.all_day => reminders::default_label(reminders::NO_REMINDER),
-        None => reminders::default_label(default_reminder),
-        v => reminders::label(*v),
-    })));
-    win.set_reminder_index(values.iter().position(|v| *v == f.reminder).unwrap_or(0) as i32);
+    win.set_reminder_units(strings(ALARM_UNITS.iter().map(|(l, _)| l.to_string())));
+    win.set_reminder_kinds(strings(ALARM_KINDS.iter().map(|l| l.to_string())));
 }
 
 impl Slot {
@@ -363,7 +367,6 @@ impl Slot {
             on_save_one,
             on_save_later,
             on_delete,
-            default_reminder,
         } = hooks;
         if let Some(old) = self.0.borrow_mut().take() {
             close(old);
@@ -388,7 +391,7 @@ impl Slot {
             }
             .into(),
         );
-        write_form(&win, &form, &cals, default_reminder);
+        write_form(&win, &form, &cals);
         win.set_meet_url(
             target
                 .orig
@@ -462,6 +465,32 @@ impl Slot {
             if let Some(ed) = slot.0.borrow_mut().as_mut() {
                 if let Some(a) = ed.suggested.get(i as usize).cloned() {
                     ed.add_guests(vec![a]);
+                }
+            }
+        });
+        let slot = self.clone();
+        win.on_reminder_changed(move |i, number, unit, kind| {
+            if let Some(ed) = slot.0.borrow_mut().as_mut() {
+                if let Some(a) = ed.alarms.get_mut(i as usize) {
+                    a.number = number.into();
+                    a.unit = unit.max(0) as usize;
+                    a.kind = kind.max(0) as usize;
+                }
+            }
+        });
+        let slot = self.clone();
+        win.on_reminder_added(move || {
+            if let Some(ed) = slot.0.borrow_mut().as_mut() {
+                ed.alarms.push(AlarmField::new());
+                ed.show_alarms();
+            }
+        });
+        let slot = self.clone();
+        win.on_reminder_removed(move |i| {
+            if let Some(ed) = slot.0.borrow_mut().as_mut() {
+                if (i as usize) < ed.alarms.len() {
+                    ed.alarms.remove(i as usize);
+                    ed.show_alarms();
                 }
             }
         });
@@ -576,6 +605,7 @@ impl Slot {
             people,
             guests,
             suggested: vec![],
+            alarms: form.alarms.iter().map(AlarmField::from_alarm).collect(),
             cals,
             last_start,
             last_all_day: form.all_day,
@@ -583,6 +613,7 @@ impl Slot {
             picker_date: form.start_date,
         };
         editor.show_guests();
+        editor.show_alarms();
         *self.0.borrow_mut() = Some(editor);
         Ok(())
     }

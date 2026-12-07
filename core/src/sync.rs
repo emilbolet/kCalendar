@@ -45,7 +45,7 @@ pub enum SyncStatus {
 }
 
 /// Field-wise three-way merge: a field changed locally (local != base) wins, otherwise the server's
-/// fresh value is taken. Local-only fields always come from `local`.
+/// fresh value is taken.
 pub fn merge(local: &Event, base: &Event, fresh: &Event) -> Event {
     let mut out = fresh.clone();
     macro_rules! take_local_if_changed {
@@ -59,9 +59,9 @@ pub fn merge(local: &Event, base: &Event, fresh: &Event) -> Event {
         when,
         rrule,
         meet_url,
-        attendees
+        attendees,
+        alarms
     );
-    out.reminder_minutes = local.reminder_minutes;
     out.server_id = fresh.server_id.or(local.server_id);
     out
 }
@@ -497,6 +497,7 @@ fn pull(
         })
         .unwrap_or_else(local_timezone);
     pull_contacts(store, api)?;
+    pull_default_alarms(store, api)?;
     log::debug!("profile time zone {tz}");
     let mut windows = vec![main_window(Local::now().date_naive())];
     windows.extend(extra.iter().copied());
@@ -584,6 +585,22 @@ fn push_task(store: &Store, api: &InfomaniakApi, row: &StoredTask) -> Result<()>
             let raw = api.event(id).unwrap_or(Value::Null);
             store.mark_task_pushed(row.local_id, &new, &raw)?;
         }
+    }
+    Ok(())
+}
+
+/// The account's default reminders, for new events. Only a network problem stops the round.
+fn pull_default_alarms(store: &Store, api: &InfomaniakApi) -> Result<()> {
+    match api.default_reminders() {
+        Ok(list) => {
+            let alarms: Vec<crate::model::Alarm> =
+                list.iter().map(crate::model::Alarm::from_api).collect();
+            if store.default_alarms()? != alarms {
+                store.set_default_alarms(&alarms)?;
+            }
+        }
+        Err(ApiError::Network(m)) => return Err(ApiError::Network(m).into()),
+        Err(e) => log::warn!("default reminders not fetched: {e}"),
     }
     Ok(())
 }
@@ -772,7 +789,7 @@ mod tests {
             rrule: None,
             meet_url: None,
             attendees: vec![],
-            reminder_minutes: None,
+            alarms: vec![],
             exceptions: Default::default(),
         }
     }
