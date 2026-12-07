@@ -27,7 +27,58 @@ fn base(due: &Due) -> notify_rust::Notification {
     n.appname("kCalendar")
         .summary(&due.title)
         .icon("x-office-calendar");
+    #[cfg(windows)]
+    use_app_id(&mut n);
     n
+}
+
+/// Windows names a toast's sender by its AppUserModelID. Without one notify-rust borrows
+/// PowerShell's, and reminders read "Windows PowerShell". Ours is registered under HKCU (display
+/// name + icon), which needs no installer. If that fails, the PowerShell name stays: an
+/// unregistered ID may make Windows drop the toast.
+#[cfg(windows)]
+fn use_app_id(n: &mut notify_rust::Notification) {
+    static REGISTERED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    const APP_ID: &str = "org.kcalendar.KCalendar";
+    let ok = *REGISTERED.get_or_init(|| match register_app_id(APP_ID) {
+        Ok(()) => true,
+        Err(e) => {
+            log::warn!("cannot register the notification identity: {e}");
+            false
+        }
+    });
+    if ok {
+        n.app_id(APP_ID);
+    }
+}
+
+#[cfg(windows)]
+fn register_app_id(id: &str) -> anyhow::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let paths = kcalendar_core::config::Paths::new()?;
+    std::fs::create_dir_all(&paths.data)?;
+    let icon = paths.data.join("kcalendar.ico");
+    std::fs::write(
+        &icon,
+        include_bytes!("../../packaging/windows/kcalendar.ico"),
+    )?;
+    let key = format!(r"HKCU\Software\Classes\AppUserModelId\{id}");
+    for (name, value) in [
+        ("DisplayName", "kCalendar".to_string()),
+        ("IconUri", icon.display().to_string()),
+    ] {
+        let out = std::process::Command::new("reg")
+            .args(["add", &key, "/v", name, "/t", "REG_SZ", "/d", &value, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()?;
+        anyhow::ensure!(
+            out.status.success(),
+            "reg.exe: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -84,6 +135,8 @@ pub fn new_version(version: &str, download: &str) {
                 .summary(&format!("kCalendar {version} is available"))
                 .body("Download it from the link in kCalendar's status line.")
                 .icon("x-office-calendar");
+            #[cfg(windows)]
+            use_app_id(&mut n);
             #[cfg(all(unix, not(target_os = "macos")))]
             {
                 n.action("download", "Download");
