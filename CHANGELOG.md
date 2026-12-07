@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.8.0)
+## 0.8.0 (2026-12-07)
 
 - Preferences: **Default reminders** can be changed here (up to five, notification or e-mail, in
   minutes, hours or days before). They are saved in your kSuite calendar settings, so new events
