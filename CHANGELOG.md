@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.5.0)
+## 0.5.0 (2026-12-07)
 
 - Windows: a tray icon (Open, New event, Sync now, Start at login, Quit). Closing the window now
   keeps kCalendar running, so reminders keep coming; Quit in the tray menu or Ctrl+Q ends it.
