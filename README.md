@@ -23,7 +23,8 @@ The .deb adds kCalendar's [APT repository](https://emilbolet.github.io/kCalendar
 versions come with the system's updates (from 0.3.0 on).
 
 Windows and macOS builds are not signed, so the system asks once before starting them (see the
-release notes). There is no tray icon there yet: closing the window quits kCalendar.
+release notes). Windows has a tray icon, so closing the window keeps kCalendar running for
+reminders; macOS has none yet: there closing the window quits kCalendar.
 
 ## Build
 

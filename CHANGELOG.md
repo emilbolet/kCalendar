@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased (0.5.0)
+
+- Windows: a tray icon (Open, New event, Sync now, Start at login, Quit). Closing the window now
+  keeps kCalendar running, so reminders keep coming; Quit in the tray menu or Ctrl+Q ends it.
+- Windows: reminders and the new-version notice come from "kCalendar" with its icon, no longer from
+  "Windows PowerShell".
+- Windows: symbols the system font lacks (repeat, task and close marks) no longer show as empty
+  boxes.
+
 ## 0.4.0 (2026-12-07)
 
 - Drag a task's chip to another day in the week or month view to change its due day.

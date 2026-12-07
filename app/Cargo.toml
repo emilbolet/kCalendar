@@ -24,6 +24,9 @@ interprocess.workspace = true
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 ksni.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+tray-icon.workspace = true
+
 [build-dependencies]
 slint-build.workspace = true
 

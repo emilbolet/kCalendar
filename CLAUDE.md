@@ -79,11 +79,13 @@ app/                kcalendar: the Slint UI
                     the event repeats or has participants
   src/account.rs    the account window: checks a token off the UI thread, saves or forgets it
   src/preferences.rs  the Preferences window: every change saved at once, then applied (engine, tray)
-  src/tray.rs       tray icon (Linux: ksni StatusNotifierItem): Open, New event, Sync now, Start at login, Quit
+  src/tray.rs       tray icon (Linux: ksni StatusNotifierItem; Windows: tray-icon, its events read by a
+                    timer on the UI thread): Open, New event, Sync now, Start at login, Quit
   src/instance.rs   one instance per data folder (interprocess local socket); a second start shows the first;
                     wait_until_free() for --after-update (the old version is still quitting)
   src/autostart.rs  start at login with --background (.desktop / LaunchAgent / Run key via reg.exe)
-  src/notify.rs     reminder notifications (notify-rust); Linux: Join kMeet / click opens the day; new version
+  src/notify.rs     reminder notifications (notify-rust); Linux: Join kMeet / click opens the day; Windows: our
+                    own AppUserModelID registered in HKCU (else toasts read "Windows PowerShell"); new version
   src/update.rs     the "new version" notice in the status line: hourly timer, asks GitHub once a day on a
                     thread, answer kept in the store's meta (shown at once next start), dismiss per version;
                     Update now (selfupdate on a thread, then the new one with --after-update, then quit)
@@ -215,7 +217,7 @@ packages are built on Ubuntu 22.04 (glibc 2.35): don't move them to a newer runn
 1. Reminders in kSuite: event reminders are local only (`reminder_minutes`), against "kSuite is the
    only backend". Learn the events' `alarms` format (the web app's JS), then read and write it so
    reminders sync; `reminder_minutes` and the local default then go. Tasks have no alarms: none.
-2. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there).
+2. Tray on macOS (`tray-icon` crate, as on Windows; until then closing the window quits there).
    Windows/macOS notifications have no buttons yet.
 3. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
 4. Updates: first real run of Update now on Windows / macOS (only unit-tested in CI so far) and of the
