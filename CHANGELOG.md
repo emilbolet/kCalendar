@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.4.0)
+## 0.4.0 (2026-12-07)
 
 - Drag a task's chip to another day in the week or month view to change its due day.
 - The event card shows the event's reminder ("🔔 Reminder: 10 minutes before (default)").
