@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.6.0)
+## 0.6.0 (2026-12-07)
 
 - Reminders are saved in kSuite with the event, so the web app, phones and every computer running
   kCalendar have the same ones. An event can have up to 5, each a notification or an e-mail, some
