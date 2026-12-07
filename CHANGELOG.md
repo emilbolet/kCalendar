@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-07)
 
 - Tells you about new versions: once a day kCalendar asks GitHub for the latest release and shows
   "kCalendar X is available" in the status line (Download, What's new, ✕ to hide it for that
