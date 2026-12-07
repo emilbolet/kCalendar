@@ -133,7 +133,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Checksums and notes
+      - name: Checksums
         run: |
           cd dist
           ls -la
@@ -160,6 +160,9 @@ jobs:
           # the key built into the app must be the one that signs
           minisign -V -p ../packaging/minisign.pub -m SHA256SUMS
           ls -la
+      - name: Notes
+        # outside dist/: everything in there is published
+        run: |
           { tools/release-notes.sh "${{ needs.check.outputs.version }}"; cat packaging/release-notes-install.md; } > notes.md
       - name: Publish
         env:
