@@ -102,7 +102,7 @@ pub fn chip_title(t: &StoredTask) -> String {
     } else {
         t.task.title.as_str()
     };
-    format!("{}\u{a0}{title}", if t.task.done { "☑" } else { "☐" })
+    format!("{}\u{a0}{title}", if t.task.done { "■" } else { "□" })
 }
 
 /// The tasks due in `[first, first + ndays)`, with their day index.

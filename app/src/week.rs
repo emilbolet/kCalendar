@@ -120,7 +120,7 @@ pub fn layout(
                 title = format!("🎥\u{a0}{title}");
             }
             if ev.is_recurring() {
-                title.push_str(" ⟳");
+                title.push_str(" ↻");
             }
             title
         };
@@ -359,9 +359,9 @@ mod tests {
         assert_eq!(
             got,
             [
-                (1, 9.0, "e7 ⟳", true),
-                (2, 15.0, "own ⟳", false),
-                (3, 9.0, "e7 ⟳", true)
+                (1, 9.0, "e7 ↻", true),
+                (2, 15.0, "own ↻", false),
+                (3, 9.0, "e7 ↻", true)
             ]
         );
         assert!(boxes[1].subtitle.ends_with("Room 9"));

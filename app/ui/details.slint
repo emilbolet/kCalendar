@@ -103,7 +103,7 @@ export component DetailsCard inherits Rectangle {
         }
 
         Body { text: root.details.when; }
-        if root.details.repeat != "": Dim { text: "⟳ " + root.details.repeat; }
+        if root.details.repeat != "": Dim { text: "↻ " + root.details.repeat; }
         if root.details.calendar != "": Dim { text: "Calendar: " + root.details.calendar; }
         if root.details.reminder != "": Dim { text: "🔔 " + root.details.reminder; }
         if root.details.location != "": Body { text: "📍 " + root.details.location; }
