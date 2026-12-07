@@ -47,7 +47,8 @@ core/               kcalendar-core: no UI, testable headless
   src/recur.rs      occurrences() of a series in a date window (rrule crate, minus deleted / plus changed
                     occurrences), moved_at(), end_before() for "this and later"
   src/store.rs      SQLite (rusqlite, bundled): events as JSON + server_raw + dirty/deleted/error flags, revision;
-                    `fired` (reminders shown); meta `default_alarms` (the account's, for new events);
+                    `fired` (reminders shown); meta `default_alarms` (the account's, for new events;
+                    `save_default_alarms` keeps a change in `default_alarms_dirty` until its push);
                     `contacts`; `push_request` (send invitations / make a kMeet room) until the push;
                     `occurrence_ops` (single-occurrence changes) until the push;
                     discard_local_change() goes back to server_raw; `tasks` (own table, same flags); rows from
@@ -55,7 +56,7 @@ core/               kcalendar-core: no UI, testable headless
   src/sync.rs       SyncEngine thread: push dirty rows (kMeet room via POST /1/kmeet/rooms, then PUT; a refused
                     room falls back to a plain link), pull a window (180 days back, 540 ahead, plus months
                     browsed to: request_range) in 28-day chunks, server deletions, merge(), profile + default
-                    reminders + contacts (hourly); tasks per calendar (GET /pim/task, after its events; pushed after
+                    reminders (pushed first when changed here) + contacts (hourly); tasks per calendar (GET /pim/task, after its events; pushed after
                     events); interval from the preferences, 30 s retries while offline
   tests/mock_sync.rs  end-to-end sync against the mock server
 app/                kcalendar: the Slint UI
@@ -82,7 +83,8 @@ app/                kcalendar: the Slint UI
                     moves as a whole), unit-tested; the views report the deltas, main.rs asks first when
                     the event repeats or has participants
   src/account.rs    the account window: checks a token off the UI thread, saves or forgets it
-  src/preferences.rs  the Preferences window: every change saved at once, then applied (engine, tray)
+  src/preferences.rs  the Preferences window: every change saved at once, then applied (engine, tray); the
+                    default reminders (editor's ReminderLine + AlarmField) go to the store, then kSuite
   src/tray.rs       tray icon (Linux: ksni StatusNotifierItem; Windows: tray-icon, its events read by a
                     timer on the UI thread): Open, New event, Sync now, Start at login, Quit
   src/instance.rs   one instance per data folder (interprocess local socket); a second start shows the first;
@@ -132,7 +134,8 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
   `merge` and `to_api`.
 - **Reminders** are the events' `alarms`, synced like any field. Every PUT sends them in the write shape
   (`Alarm::to_api`): left out, the server deletes them; sent back as GET gave them, it refuses the PUT.
-  New events start with the account's default reminders (`Store::default_alarms`, read each sync).
+  New events start with the account's default reminders (`Store::default_alarms`, read each sync;
+  changed in Preferences: `PUT /1/calendar/user/preference`, in the read shape, the list replaced whole).
 - **Dates:** timed events keep UTC instants + IANA zone; all-day events are `NaiveDate`s with an exclusive
   end. The API wants wall-clock `"Y-m-d H:i:s"` plus `timezone_start/end`, not UTC or ISO; it answers ISO
   with offset. The UI works in local naive time.
@@ -228,8 +231,8 @@ packages are built on Ubuntu 22.04 (glibc 2.35): don't move them to a newer runn
 2. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
 3. Updates: first real run of Update now on Windows / macOS (only unit-tested in CI so far). Done: check
    + notice, Update now, the APT repository (0.4.0 → 0.5.0 through it on Linux Mint).
-4. Reminders: editing the account's default reminders (only read; the web saves them with
-   `PUT /api/user/preference`, untried) and the repeat (`snooze`) of e-mail reminders (kept, not editable).
+4. Reminders: the repeat (`snooze`) of e-mail reminders (kept, not editable). Done: the account's
+   default reminders, edited in Preferences.
 5. Packaging: Windows code signing, macOS signing/notarisation, Flatpak. Done: GitHub releases
    (release.yml) with .deb + AppImage (x86_64, arm64), Windows installer (Inno Setup, unsigned) + zip,
    unsigned macOS dmg. The installer is not built locally (no Inno Setup on Linux): try it with the

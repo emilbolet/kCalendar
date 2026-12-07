@@ -445,7 +445,8 @@ impl Store {
             .and_then(|p| serde_json::from_str(&p).ok()))
     }
 
-    /// The account's default reminders for new events, as the last sync read them (none before).
+    /// The account's default reminders for new events: as the last sync read them (none before), or
+    /// as changed here and not pushed yet.
     pub fn default_alarms(&self) -> Result<Vec<crate::model::Alarm>> {
         Ok(self
             .meta("default_alarms")?
@@ -453,8 +454,37 @@ impl Store {
             .unwrap_or_default())
     }
 
+    /// From the server: ignored while a change made here waits for its push.
     pub fn set_default_alarms(&self, alarms: &[crate::model::Alarm]) -> Result<()> {
+        if self.default_alarms_to_push()?.is_some() {
+            return Ok(());
+        }
         self.set_meta("default_alarms", &serde_json::to_string(alarms)?)
+    }
+
+    /// Changed in the preferences: kept, and pushed by the next sync.
+    pub fn save_default_alarms(&self, alarms: &[crate::model::Alarm]) -> Result<()> {
+        let json = serde_json::to_string(alarms)?;
+        self.set_meta("default_alarms", &json)?;
+        self.set_meta("default_alarms_dirty", &json)?;
+        self.bump();
+        Ok(())
+    }
+
+    /// The default reminders waiting for their push.
+    pub fn default_alarms_to_push(&self) -> Result<Option<Vec<crate::model::Alarm>>> {
+        Ok(self
+            .meta("default_alarms_dirty")?
+            .filter(|j| !j.is_empty())
+            .and_then(|j| serde_json::from_str(&j).ok()))
+    }
+
+    /// `sent` was pushed (or refused): unless they changed again meanwhile, nothing waits now.
+    pub fn default_alarms_pushed(&self, sent: &[crate::model::Alarm]) -> Result<()> {
+        if self.meta("default_alarms_dirty")?.as_deref() == Some(&serde_json::to_string(sent)?) {
+            self.set_meta("default_alarms_dirty", "")?;
+        }
+        Ok(())
     }
 
     pub fn push_request(&self, local_id: i64) -> Result<PushRequest> {
@@ -1084,6 +1114,30 @@ mod tests {
             .map(|c| c.name)
             .collect();
         assert_eq!(names, ["Anna", "bo"]);
+    }
+
+    #[test]
+    fn default_alarms_changed_here_wait_for_their_push() {
+        use crate::model::Alarm;
+        let store = Store::open_in_memory().unwrap();
+        store.set_default_alarms(&[Alarm::display(10)]).unwrap();
+        assert!(store.default_alarms_to_push().unwrap().is_none());
+        let r = store.revision();
+        store.save_default_alarms(&[Alarm::display(30)]).unwrap();
+        assert!(store.revision() > r);
+        store.set_default_alarms(&[Alarm::display(10)]).unwrap();
+        assert_eq!(store.default_alarms().unwrap(), [Alarm::display(30)]);
+        // changed again while the first was being pushed: still waiting
+        store.save_default_alarms(&[Alarm::display(45)]).unwrap();
+        store.default_alarms_pushed(&[Alarm::display(30)]).unwrap();
+        assert_eq!(
+            store.default_alarms_to_push().unwrap(),
+            Some(vec![Alarm::display(45)])
+        );
+        store.default_alarms_pushed(&[Alarm::display(45)]).unwrap();
+        assert!(store.default_alarms_to_push().unwrap().is_none());
+        store.set_default_alarms(&[]).unwrap();
+        assert!(store.default_alarms().unwrap().is_empty());
     }
 
     #[test]

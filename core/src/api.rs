@@ -129,6 +129,18 @@ impl InfomaniakApi {
     }
 
     /// The calendar list is `data.calendars[]` in the docs; accept a bare `data[]` too.
+    /// Replaces the account's default reminders (`{minutesBefore, type, extra}` each; the other
+    /// preferences stay as they are).
+    pub fn set_default_reminders(&self, list: &[Value]) -> ApiResult<()> {
+        self.call(
+            "PUT",
+            "/1/calendar/user/preference",
+            &[],
+            Some(&serde_json::json!({ "default_reminders": list })),
+        )?;
+        Ok(())
+    }
+
     pub fn calendars(&self) -> ApiResult<Vec<Value>> {
         let data = self.call("GET", "/1/calendar/pim/calendar", &[], None)?;
         let list = data.get("calendars").unwrap_or(&data);

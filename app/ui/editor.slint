@@ -42,7 +42,7 @@ component RemoveButton inherits Rectangle {
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 
-component ReminderLine inherits VerticalLayout {
+export component ReminderLine inherits VerticalLayout {
     in property <ReminderRow> line;
     in property <[string]> units;
     in property <[string]> kinds;
@@ -71,7 +71,8 @@ component ReminderLine inherits VerticalLayout {
             width: 56px;
             edited(t) => { root.changed(t, unit.current-index, kind.current-index); }
         }
-        // the styles' combo boxes are wide by default: the line must fit the window's 460 px
+        // the styles' combo boxes are wide by default: the line must fit the editor's 460 px (and
+        // the Preferences' column)
         unit := ComboBox {
             width: 136px;
             model: root.units;

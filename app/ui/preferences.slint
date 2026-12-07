@@ -1,8 +1,9 @@
-// Preferences: where reminders come from, how often to sync, running on when closed, start at login,
+// Preferences: the account's default reminders (saved in kSuite), how often to sync, running on when closed, start at login,
 // new versions.
 // Rust (app/src/preferences.rs) saves every change at once; there is no OK button to forget.
 
-import { Button, CheckBox, ComboBox, Palette, SpinBox } from "std-widgets.slint";
+import { Button, CheckBox, Palette, SpinBox } from "std-widgets.slint";
+import { ReminderLine, ReminderRow } from "editor.slint";
 
 component Label inherits Text {
     color: Palette.foreground;
@@ -28,8 +29,8 @@ export component PreferencesWindow inherits Window {
     preferred-width: 580px;
     min-width: 480px;
     // wrapped hints: Slint sizes them before it knows the width, so give the height outright
-    preferred-height: 420px;
-    min-height: 400px;
+    preferred-height: 520px;
+    min-height: 480px;
 
     in-out property <int> sync-minutes: 5;
     in-out property <bool> keep-running;
@@ -39,11 +40,21 @@ export component PreferencesWindow inherits Window {
     in-out property <bool> check-updates;
     // an error from switching start at login
     in property <string> error;
+    // the account's default reminders (Rust: editor::AlarmField, saved as they change)
+    in property <[ReminderRow]> reminders;
+    in property <[string]> reminder-units;
+    in property <[string]> reminder-kinds;
+    in property <bool> can-add-reminder;
+    // a line that is not a number: not saved until it is
+    in property <string> reminder-error;
 
     callback sync-minutes-changed();
     callback keep-running-changed();
     callback start-at-login-changed();
     callback check-updates-changed();
+    callback reminder-changed(int, string, int, int);
+    callback reminder-added();
+    callback reminder-removed(int);
     callback account();
     callback done();
 
@@ -54,9 +65,44 @@ export component PreferencesWindow inherits Window {
         GridLayout {
             spacing: 12px;
             Row {
-                Label { text: "Reminders"; }
+                // level with the first line, not the middle of the list
+                VerticalLayout {
+                    padding-top: 6px;
+                    alignment: start;
+                    Label { text: "Default reminders"; }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    for r[i] in root.reminders: ReminderLine {
+                        line: r;
+                        units: root.reminder-units;
+                        kinds: root.reminder-kinds;
+                        changed(n, u, k) => { root.reminder-changed(i, n, u, k); }
+                        remove => { root.reminder-removed(i); }
+                    }
+                    if root.can-add-reminder: HorizontalLayout {
+                        alignment: start;
+                        Button {
+                            text: root.reminders.length == 0 ? "Add a reminder" : "Add another";
+                            clicked => { root.reminder-added(); }
+                        }
+                    }
+                }
+            }
+            if root.reminder-error != "": Row {
+                Rectangle { }
+                Text {
+                    text: root.reminder-error;
+                    color: #e01b24;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    preferred-width: 100px;
+                }
+            }
+            Row {
+                Rectangle { }
                 Hint {
-                    text: "Saved in kSuite with each event, so every device has them. New events start with the default reminders of your kSuite calendar settings (on the web).";
+                    text: "New events start with these, here and on your other devices (they are saved in your kSuite calendar settings). Each event keeps its own: change those in the event.";
                 }
             }
             Row {

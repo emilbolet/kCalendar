@@ -297,6 +297,19 @@ fn push(store: &Store, api: &InfomaniakApi) -> Result<Vec<String>> {
             },
         }
     }
+    if let Some(alarms) = store.default_alarms_to_push()? {
+        let list: Vec<_> = alarms.iter().map(|a| a.to_default_api()).collect();
+        match api.set_default_reminders(&list) {
+            Ok(()) => store.default_alarms_pushed(&alarms)?,
+            Err(e @ (ApiError::Network(_) | ApiError::Auth)) => return Err(e.into()),
+            // refused: the pull puts the server's back
+            Err(e) => {
+                log::warn!("default reminders refused: {e}");
+                notes.push(format!("Default reminders not saved: {e}"));
+                store.default_alarms_pushed(&alarms)?;
+            }
+        }
+    }
     for row in store.dirty_tasks()? {
         if read_only.contains(&row.task.calendar_id) {
             store.mark_task_error(row.local_id, "This calendar is read-only")?;

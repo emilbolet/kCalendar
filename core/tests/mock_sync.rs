@@ -200,6 +200,42 @@ fn reminders_sync_both_ways() {
     assert_eq!(api.event(sid).unwrap()["alarms"], serde_json::json!([]));
 }
 
+/// The account's default reminders, changed here: saved to kSuite (read shape), kept here until then.
+#[test]
+fn default_reminders_are_saved() {
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let store = Store::open_in_memory().unwrap();
+    run_once(&store, &api).unwrap();
+    assert_eq!(store.default_alarms().unwrap(), vec![Alarm::display(10)]);
+
+    let email = Alarm {
+        kind: AlarmKind::Email,
+        ..Alarm::display(1440)
+    };
+    let mine = vec![Alarm::display(60), email];
+    store.save_default_alarms(&mine).unwrap();
+    // a server copy read before the push does not undo the change
+    store.set_default_alarms(&[]).unwrap();
+    assert_eq!(store.default_alarms().unwrap(), mine);
+
+    run_once(&store, &api).unwrap();
+    let there = api.default_reminders().unwrap();
+    assert_eq!(there[0]["minutesBefore"], 60);
+    assert_eq!(there[1]["type"], "EMAIL");
+    assert!(store.default_alarms_to_push().unwrap().is_none());
+    assert_eq!(store.default_alarms().unwrap(), mine);
+
+    // none at all
+    store.save_default_alarms(&[]).unwrap();
+    run_once(&store, &api).unwrap();
+    assert!(api.default_reminders().unwrap().is_empty());
+    assert!(store.default_alarms().unwrap().is_empty());
+}
+
 /// A series that began long before the sync window still has occurrences in it. When it is deleted on
 /// the server (say in the web app), the next pull must drop it here too.
 #[test]

@@ -47,6 +47,13 @@ NULL_FIELDS = ("bookable_resource_id", "color", "event_poll_id", "organizer", "o
 ALARM_UNITS = {"minute": 1, "hour": 60, "day": 1440}
 
 
+def validation(attribute, rule):
+    """A 422 body as the real API sends it for one bad field."""
+    return {"result": "error", "error": {"code": "validation_failed", "description": "Validation failed",
+            "errors": [{"code": f"validation_rule_{rule}", "description": f"The {attribute} field is invalid.",
+                        "context": {"attribute": attribute}}]}}
+
+
 def alarm_out(minutes, action="DISPLAY", snooze=None, extra=None, uuid=None):
     """An alarm as the real API answers it (seen 2026-12-07)."""
     return {"minutesBefore": minutes, "date": None, "action": action, "next": None, "snooze": snooze,
@@ -310,6 +317,20 @@ def make_handler(fake):
                     if "default_reminders" in q.get("with", ""):
                         d["default_reminders"] = fake.default_reminders
                     return ok(d)
+                if p == "/1/calendar/user/preference" and method == "PUT":
+                    # like the real one (2026-12-07): the list replaced whole, read shape only
+                    if "default_reminders" in body:
+                        new = []
+                        for i, r in enumerate(body["default_reminders"]):
+                            at = f"default_reminders.{i}"
+                            if not isinstance(r.get("minutesBefore"), int):
+                                return self._send(422, validation(f"{at}.minutesBefore", "required"))
+                            if r.get("type") not in ("DISPLAY", "EMAIL", "WEBHOOK"):
+                                return self._send(422, validation(f"{at}.type", "enum"))
+                            new.append({"uuid": f"default-{i}", "minutesBefore": r["minutesBefore"],
+                                        "type": r["type"], "extra": r.get("extra")})
+                        fake.default_reminders = new
+                    return ok(True)
                 if p == "/_mock/default_reminders" and method == "PUT":   # for tests
                     fake.default_reminders = body
                     return ok(True)

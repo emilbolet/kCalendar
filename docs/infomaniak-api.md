@@ -27,6 +27,7 @@ Responses are wrapped: `{"result": "success", "data": ...}`. Errors:
 | PUT | `/1/calendar/pim/event/{id}` | full update (send all fields, see `Event.to_api`) |
 | DELETE | `/1/calendar/pim/event/{id}?calendar_id=` | body `{"notifyAttendees": true, "imip_request": true}` to notify |
 | GET | `/1/calendar/user?with=default_reminders` | `data.default_reminders[]`: the account's reminders for new events (see Reminders) |
+| PUT | `/1/calendar/user/preference` | body `{"default_reminders": [...]}`: replaces them (see Reminders) |
 | GET | `/1/calendar/pim/contact/all?with=emails` | `data[]` with `id`, `name`, `emails[]` |
 | POST | `/1/kmeet/rooms` | creates room + calendar event. Returns `hostname`, `name` (room URL = `https://{hostname}/{name}`), `event_id` |
 
@@ -164,9 +165,17 @@ Format from the web app's JS (calendar.infomaniak.com `main.*.js` / `937.*.js`),
 - All-day events: `minutesBefore` counts from 00:00 of the first day (900 = 09:00 the day before).
 - Alarms belong to the whole series (no per-occurrence alarms seen).
 - **Default reminders** (the web settings): `GET /1/calendar/user?with=default_reminders` →
-  `data.default_reminders[]` of `{"minutesBefore", "type", "extra"}`; the web app gives them to new
-  events. The web saves them with `PUT /api/user/preference` (`default_reminders`); kCalendar only
-  reads them (not tried). `/1/calendar/pim/user` answers 401.
+  `data.default_reminders[]` of `{"uuid", "minutesBefore", "type", "extra"}`; the web app gives them
+  to new events. `/1/calendar/pim/user` answers 401.
+- **Saving them** (tried 2026-12-07 on the real account, put back to `[]` afterwards; the web app
+  uses `PUT /api/user/preference`): `PUT /1/calendar/user/preference` with
+  `{"default_reminders": [{"minutesBefore": 15, "type": "DISPLAY", "extra": null}]}` → `data: true`.
+  - The **read shape**, unlike event alarms: the write shape (`number`/`unit`) → 422
+    `default_reminders.0.minutesBefore field is required`. No `snooze`.
+  - The list is replaced whole (each save gives new `uuid`s); `[]` removes them all.
+  - `type` is checked: `DISPLAY` and `EMAIL` were accepted, `BOGUS` → 422 `validation_rule_enum`.
+  - Negative `minutesBefore` is accepted (`-5` was stored); kCalendar sends 0 and up only.
+  - The other preferences (in `data.preferences` of the GET) stay as they were.
 
 ## Tasks (to-dos), tried against the real API (2026-12-06, throw-away tasks, deleted afterwards)
 

@@ -179,6 +179,15 @@ impl Alarm {
             "snooze": snooze,
         })
     }
+
+    /// As a default reminder (`PUT /1/calendar/user/preference`): the read shape, no snooze.
+    pub fn to_default_api(&self) -> Value {
+        json!({
+            "minutesBefore": self.minutes.max(0),
+            "type": self.kind.api(),
+            "extra": self.extra,
+        })
+    }
 }
 
 /// The largest unit the API takes (`minute`, `hour`, `day`) that divides `minutes`, as the web app
@@ -975,5 +984,20 @@ mod tests {
             "{a}"
         );
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn default_reminders_go_in_the_read_shape() {
+        let email = Alarm {
+            kind: AlarmKind::Email,
+            snooze: Some("HOURLY".into()),
+            ..Alarm::display(1440)
+        };
+        assert_eq!(
+            email.to_default_api(),
+            json!({"minutesBefore": 1440, "type": "EMAIL", "extra": null})
+        );
+        let back = Alarm::from_api(&email.to_default_api());
+        assert_eq!((back.minutes, back.kind), (1440, AlarmKind::Email));
     }
 }

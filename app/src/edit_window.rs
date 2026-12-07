@@ -77,17 +77,7 @@ impl Editor {
     /// The reminder lines, after one came or went (typing changes only `alarms`: a new model would
     /// take the focus away).
     fn show_alarms(&self) {
-        let rows: Vec<ReminderRow> = self
-            .alarms
-            .iter()
-            .map(|a| ReminderRow {
-                number: a.number.clone().into(),
-                unit: a.unit as i32,
-                kind: a.kind as i32,
-                fixed: a.fixed().unwrap_or_default().into(),
-            })
-            .collect();
-        self.win.set_reminders(ModelRc::new(VecModel::from(rows)));
+        self.win.set_reminders(reminder_rows(&self.alarms));
         self.win
             .set_can_add_reminder(self.alarms.len() < kcalendar_core::reminders::MAX_ALARMS);
     }
@@ -265,7 +255,21 @@ fn date(d: &Day) -> NaiveDate {
         .unwrap_or_else(|| Local::now().date_naive())
 }
 
-fn strings(items: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
+/// Reminder lines for Slint (the editor's and the Preferences' default reminders).
+pub fn reminder_rows(fields: &[AlarmField]) -> ModelRc<ReminderRow> {
+    let rows: Vec<ReminderRow> = fields
+        .iter()
+        .map(|a| ReminderRow {
+            number: a.number.clone().into(),
+            unit: a.unit as i32,
+            kind: a.kind as i32,
+            fixed: a.fixed().unwrap_or_default().into(),
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
+}
+
+pub fn strings(items: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
     let v: Vec<SharedString> = items.into_iter().map(Into::into).collect();
     ModelRc::new(VecModel::from(v))
 }

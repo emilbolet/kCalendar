@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (0.8.0)
+
+- Preferences: **Default reminders** can be changed here (up to five, notification or e-mail, in
+  minutes, hours or days before). They are saved in your kSuite calendar settings, so new events
+  start with them here, on the web and on your other devices. Changed while offline, they are saved
+  at the next sync.
+
 ## 0.7.0 (2026-12-07)
 
 - Windows: an installer (`kCalendar-*-windows-x64-setup.exe`). It installs kCalendar for you alone,

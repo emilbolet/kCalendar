@@ -1239,6 +1239,15 @@ fn main() -> Result<()> {
                 }
             })
         },
+        store.clone(),
+        {
+            let engine = engine.clone();
+            Rc::new(move || {
+                if let Some(engine) = engine.borrow().as_ref() {
+                    engine.request();
+                }
+            })
+        },
     );
     ui.on_preferences(move || {
         if let Err(e) = prefs.open() {
