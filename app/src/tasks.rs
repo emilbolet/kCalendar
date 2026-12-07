@@ -3,7 +3,7 @@
 use chrono::{Datelike, Duration, NaiveDate};
 use kcalendar_core::model::Calendar;
 use kcalendar_core::store::StoredTask;
-use kcalendar_core::task::{PRIORITY_HIGH, PRIORITY_LOW, PRIORITY_NORMAL};
+use kcalendar_core::task::{Task, PRIORITY_HIGH, PRIORITY_LOW, PRIORITY_NORMAL};
 
 use crate::week::{parse_color, writable_ids, FALLBACK_COLOR};
 
@@ -117,10 +117,19 @@ pub fn due_in(tasks: &[&StoredTask], first: NaiveDate, ndays: usize) -> Vec<(usi
         .collect()
 }
 
+/// `task` dragged `days` days on in a view: its due day moves; `None` when nothing changes.
+pub fn moved(task: &Task, days: i64) -> Option<Task> {
+    let due = task.due?;
+    (days != 0).then(|| {
+        let mut t = task.clone();
+        t.due = Some(due + Duration::days(days));
+        t
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kcalendar_core::task::Task;
 
     fn d(m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, m, day).unwrap()
@@ -158,6 +167,32 @@ mod tests {
                 read_only: true,
             },
         ]
+    }
+
+    #[test]
+    fn dragging_moves_the_due_day() {
+        let t = stored(1, "Pay", Some(d(12, 7)), false, 1).task;
+        assert_eq!(moved(&t, 3).unwrap().due, Some(d(12, 10)));
+        assert_eq!(moved(&t, -7).unwrap().due, Some(d(11, 30)));
+        assert!(moved(&t, 0).is_none());
+        let undated = stored(2, "Some day", None, false, 1).task;
+        assert!(moved(&undated, 1).is_none());
+
+        // its chip drags only in a writable calendar
+        let all = [
+            stored(1, "Pay", Some(d(12, 7)), false, 1),
+            stored(2, "Shared", Some(d(12, 8)), false, 2),
+        ];
+        let shown: Vec<&StoredTask> = all.iter().collect();
+        let (_, boxes) = crate::week::layout(&[], &shown, &cals(), d(12, 7), 7);
+        let got: Vec<(i64, bool, bool)> = boxes
+            .iter()
+            .map(|b| (b.local_id, b.task, b.editable))
+            .collect();
+        assert_eq!(got, [(1, true, true), (2, true, false)]);
+        let chips = crate::month::layout(&[], &shown, &cals(), d(12, 7), 7);
+        let got: Vec<(i64, bool)> = chips.iter().map(|c| (c.local_id, c.editable)).collect();
+        assert_eq!(got, [(1, true), (2, false)]);
     }
 
     #[test]

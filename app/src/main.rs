@@ -281,13 +281,13 @@ fn refresh(ui: &AppWindow, state: &mut State) {
 }
 
 /// The details card's data for one occurrence.
-fn card(row: &StoredEvent, occ: &When, cals: &[Calendar]) -> Details {
+fn card(row: &StoredEvent, occ: &When, cals: &[Calendar], default_reminder: i32) -> Details {
     let color = cals
         .iter()
         .find(|c| c.id == row.event.calendar_id)
         .map(|c| week::parse_color(&c.color))
         .unwrap_or(week::FALLBACK_COLOR);
-    let d = details::details(row, occ, cals, color);
+    let d = details::details(row, occ, cals, color, default_reminder);
     let people: Vec<Person> = d
         .people
         .into_iter()
@@ -303,6 +303,7 @@ fn card(row: &StoredEvent, occ: &When, cals: &[Calendar]) -> Details {
         when: d.when.into(),
         repeat: d.repeat.into(),
         calendar: d.calendar.into(),
+        reminder: d.reminder.into(),
         location: d.location.into(),
         meet_url: d.meet_url.into(),
         people: ModelRc::new(VecModel::from(people)),
@@ -694,7 +695,10 @@ fn main() -> Result<()> {
                 return;
             };
             match (s.store.event(id), s.store.calendars()) {
-                (Ok(Some(row)), Ok(cals)) => ui.set_details(card(&row, &when, &cals)),
+                (Ok(Some(row)), Ok(cals)) => {
+                    let default = s.settings.borrow().default_reminder;
+                    ui.set_details(card(&row, &when, &cals, default))
+                }
                 (Err(e), _) | (_, Err(e)) => log::error!("cannot read event {id}: {e:#}"),
                 (Ok(None), _) => log::warn!("event {id} is gone"),
             }
@@ -996,6 +1000,24 @@ fn main() -> Result<()> {
         move |occ, days, start_min, end_min| {
             let Some(ui) = weak.upgrade() else { return };
             let mut s = state.borrow_mut();
+            if occ < 0 {
+                // a task's chip (-1 - its id): a new due day
+                let id = (-1 - occ) as i64;
+                match s.store.task(id) {
+                    Ok(Some(row)) => {
+                        if let Some(t) = tasks::moved(&row.task, days as i64) {
+                            if let Err(e) = s.store.save_task_local(Some(id), &t) {
+                                log::error!("cannot move task {id}: {e:#}");
+                            }
+                            drop(s);
+                            changed();
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => log::error!("cannot read task {id}: {e:#}"),
+                }
+                return;
+            }
             let Some((id, when)) = s.shown.get(occ as usize).cloned() else {
                 return;
             };

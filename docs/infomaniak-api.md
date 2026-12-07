@@ -162,6 +162,10 @@ all-day event and dragging it, a meeting with a kMeet room, deleting each one (t
   null). `done`/`progress` change through PUT as well. `fullday` is optional. The GET body sent
   back is refused (500: no start/end).
 - `todo-progression` answers the task (`done: true`, `progress: 100`, new `updated_at`).
+- **Not there** (the web app's JS, 2026-12-07): its task form has only title, description,
+  calendar, due date, priority and progress. No alarms for tasks (so kCalendar has no task
+  reminders) and no subtasks: `parent_id` is about invitations (`origin_attendee_email`,
+  `parent_updated`), never set for tasks. The due date is a day; a time sent with it is not kept.
 - **Rate limit**: writes (PUT) answer **429** `too_many_request` with `context.limit: 10`,
   `retry_after` seconds, after ~10 quick PUTs. The sync treats 429 as "try again later".
 

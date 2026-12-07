@@ -137,7 +137,8 @@ pub fn layout(
                     .unwrap_or(FALLBACK_COLOR),
                 dirty: t.dirty,
                 error: t.error.is_some(),
-                editable: false,
+                // dragged to another day: a new due day
+                editable: writable.contains(&t.task.calendar_id),
                 occurrence: When::AllDay {
                     start: due,
                     end: due + Duration::days(1),

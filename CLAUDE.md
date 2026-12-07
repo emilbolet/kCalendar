@@ -63,9 +63,9 @@ app/                kcalendar: the Slint UI
   ui/preferences.slint  the Preferences window (saved at once by src/preferences.rs)
   ui/timegrid.slint day / work week / week grid;  ui/month.slint month grid;  ui/minical.slint mini calendar
   src/week.rs       week layout in hours/days (lanes, all-day rows), one box per occurrence, unit-tested
-  src/details.rs    what the details card shows (when text, rule in words, people), unit-tested
-  src/tasks.rs      sidebar task rows (order, due labels, overdue), which tasks show, chips on the due day,
-                    priority choices; unit-tested
+  src/details.rs    what the details card shows (when text, rule in words, reminder, people), unit-tested
+  src/tasks.rs      sidebar task rows (order, due labels, overdue), which tasks show, chips on the due day
+                    (dragged: moved() shifts the due day), priority choices; unit-tested
   src/task_window.rs  opens TaskWindow and moves values between it and Task
   src/view.rs       View + Nav: range shown, stepping, title
   src/month.rs      month view chips per day cell, unit-tested
@@ -99,11 +99,18 @@ tools/make-icons.py  .ico / .icns / .png from app/ui/kcalendar.svg (inkscape + P
 tools/release-notes.sh  a version's CHANGELOG section (the release notes); fails when there is none
 .github/workflows/  ci.yml (push / PR, 3 OSes), release.yml (tag vX.Y.Z: CI, then packages, then the release)
 tools/mock_server.py  fake Infomaniak API (Python + dateutil), copied from the Python repo
+tools/fake_notifyd.py  stand-in notification server for Xvfb tests: logs notifications, presses an action
 docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 ```
 
 ## Architecture rules
 
+- **kSuite is the only backend.** kCalendar is meant to run on computers and, later, phones, all
+  against the same account, so every feature must be something kSuite itself supports and stores:
+  user data is synced through the Infomaniak API, never kept only on one device. Don't build
+  functionality kSuite doesn't support (no local-only subtasks, tags, notes, ...): when the API has
+  no place for it, leave it out and note that in docs/infomaniak-api.md. Only device settings
+  (window, view, sync interval, start at login, notifications on/off) may be local.
 - **Local first.** The UI reads and writes only `Store`. It never calls the API (the account window's
   token check is the one exception, on its own thread). The update check asks GitHub, not Infomaniak,
   on its own thread, only while its preference is on. A change = `store.save_local(...)` + `engine.request()`.
@@ -112,8 +119,9 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
   must hop to the UI thread with `Weak::upgrade_in_event_loop` / `slint::invoke_from_event_loop`. Never
   touch Slint objects from another thread.
 - **Merging:** `sync::merge(local, base, fresh)` is field-wise three-way (base = `server_raw` at the last
-  sync). Local-only fields (`reminder_minutes`) never go to the server. Adding a field to `Event`: decide
-  whether it belongs in `merge`, `to_api`, and `Store::apply_server` (which keeps local-only fields).
+  sync). Local-only fields (`reminder_minutes`, until it moves to `alarms`: roadmap) never go to the
+  server. Adding a field to `Event`: decide whether it belongs in `merge`, `to_api`, and
+  `Store::apply_server` (which keeps local-only fields).
 - **Dates:** timed events keep UTC instants + IANA zone; all-day events are `NaiveDate`s with an exclusive
   end. The API wants wall-clock `"Y-m-d H:i:s"` plus `timezone_start/end`, not UTC or ISO; it answers ISO
   with offset. The UI works in local naive time.
@@ -137,7 +145,9 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
   In the time grid a drag held near the top/bottom edge scrolls it (a Timer); distances count the
   scrolling once (`track()`: `mouse-y` inside the scrolled content already includes it).
 - **Tasks** live apart from events (own table, list, window). In the grid a task's chip is an all-day box /
-  month chip with `task: true`; Slint gets `occ = -1 - task id`, so a click opens the task window, not the card.
+  month chip with `task: true`; Slint gets `occ = -1 - task id`, so a click opens the task window, not the card,
+  and a drag (`move-event` with a negative occ) moves the due day. The server has no subtasks and no task
+  reminders (docs/infomaniak-api.md): see "kSuite is the only backend".
 - Colours come from Slint's `Palette`, so light and dark both work. Check both.
 
 ## Testing rules
@@ -153,6 +163,7 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
 - UI changes: run `make run-mock` and look at the result (light and dark). For clicks and drags
   without touching the real desktop: Xvfb on its own display, `dbus-run-session`, a scratch
   `XDG_CONFIG_HOME` and `KCALENDAR_DATA_DIR` (no tray icon, notification or autostart file escapes).
+  Notifications there: start `tools/fake_notifyd.py <action> <log>` inside the same `dbus-run-session`.
 
 ## Releasing
 
@@ -201,9 +212,11 @@ packages are built on Ubuntu 22.04 (glibc 2.35): don't move them to a newer runn
 
 ## Not done yet (roadmap, roughly in order)
 
-1. Tasks: reminders for tasks, dragging a task's chip to another day, subtasks (`parent_id`?).
-2. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there). Reminder in
-   the details card; Windows/macOS notifications have no buttons yet.
+1. Reminders in kSuite: event reminders are local only (`reminder_minutes`), against "kSuite is the
+   only backend". Learn the events' `alarms` format (the web app's JS), then read and write it so
+   reminders sync; `reminder_minutes` and the local default then go. Tasks have no alarms: none.
+2. Tray on Windows/macOS (`tray-icon` crate; until then closing the window quits there).
+   Windows/macOS notifications have no buttons yet.
 3. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
 4. Updates: first real run of Update now on Windows / macOS (only unit-tested in CI so far) and of the
    APT repository on Pages. Done: check + notice, Update now, the APT repository.

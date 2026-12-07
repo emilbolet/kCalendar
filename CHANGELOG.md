@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (0.4.0)
+
+- Drag a task's chip to another day in the week or month view to change its due day.
+- The event card shows the event's reminder ("🔔 Reminder: 10 minutes before (default)").
+
 ## 0.3.0 (2026-12-07)
 
 - Tells you about new versions: once a day kCalendar asks GitHub for the latest release and shows

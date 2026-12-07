@@ -2,6 +2,7 @@
 
 use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone};
 use kcalendar_core::model::{Calendar, When};
+use kcalendar_core::reminders;
 use kcalendar_core::store::StoredEvent;
 
 /// One line per participant.
@@ -21,6 +22,8 @@ pub struct Details {
     /// "Repeats every week on Mon, Wed", empty when it does not repeat.
     pub repeat: String,
     pub calendar: String,
+    /// "Reminder: 10 minutes before (default)", empty when there is none.
+    pub reminder: String,
     pub location: String,
     pub meet_url: String,
     pub people: Vec<Person>,
@@ -54,13 +57,34 @@ pub fn notify_label(attendees: &[kcalendar_core::model::Attendee]) -> String {
 /// Lines of description shown before "…".
 const DESCRIPTION_LINES: usize = 8;
 
+/// `default_reminder`: the preferences' minutes for timed events whose reminder is "Default".
 pub fn details(
     row: &StoredEvent,
     occurrence: &When,
     cals: &[Calendar],
     color: (u8, u8, u8),
+    default_reminder: i32,
 ) -> Details {
-    details_in(row, occurrence, cals, color, &Local)
+    let mut d = details_in(row, occurrence, cals, color, &Local);
+    d.reminder = reminder_text(
+        row.event.reminder_minutes,
+        matches!(occurrence, When::AllDay { .. }),
+        default_reminder,
+    );
+    d
+}
+
+/// The card's reminder line (reminders are local only: see `kcalendar_core::reminders`).
+pub fn reminder_text(minutes: Option<i32>, all_day: bool, default: i32) -> String {
+    match minutes {
+        Some(m) if m < 0 => String::new(),
+        Some(m) => format!("Reminder: {}", reminders::label(Some(m)).to_lowercase()),
+        None if all_day || default < 0 => String::new(),
+        None => format!(
+            "Reminder: {} (default)",
+            reminders::label(Some(default)).to_lowercase()
+        ),
+    }
 }
 
 /// [`details`] in a given zone (tests use a fixed one).
@@ -105,6 +129,7 @@ where
         when: when_text(occurrence, zone),
         repeat: ev.rrule.as_deref().map(describe_rule).unwrap_or_default(),
         calendar: cal.map(|c| c.display_name()).unwrap_or_default(),
+        reminder: String::new(),
         location: location.trim().to_string(),
         meet_url: ev.meet_url.clone().unwrap_or_default(),
         people: ev
@@ -361,6 +386,30 @@ mod tests {
             is_default: true,
             read_only,
         }]
+    }
+
+    #[test]
+    fn reminder_line() {
+        assert_eq!(
+            reminder_text(None, false, 10),
+            "Reminder: 10 minutes before (default)"
+        );
+        assert_eq!(reminder_text(None, false, reminders::NO_REMINDER), "");
+        assert_eq!(
+            reminder_text(None, true, 10),
+            "",
+            "all-day: none by default"
+        );
+        assert_eq!(
+            reminder_text(Some(60), false, 10),
+            "Reminder: 1 hour before"
+        );
+        assert_eq!(
+            reminder_text(Some(1440), true, 10),
+            "Reminder: 1 day before"
+        );
+        assert_eq!(reminder_text(Some(0), false, 10), "Reminder: at the start");
+        assert_eq!(reminder_text(Some(reminders::NO_REMINDER), false, 10), "");
     }
 
     #[test]
