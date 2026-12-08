@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.11.0)
+## 0.11.0 (2026-12-08)
 
 - **Settings**: one window (Settings… in the status line, or Ctrl+,) with pages for General (sync,
   keep running, start at login), Reminders (the default reminders), Account (who kCalendar is
