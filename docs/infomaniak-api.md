@@ -310,6 +310,22 @@ Repos on github.com/Infomaniak: `multiplatform-calendar` (shared core, Kotlin Mu
     timezone_start, timezone_end, rrule}` → `data{<uuid>: bool}`. Busy times: `POST
     pim/event/bookable-availability` `{bookable_resource_uuids[], from, to}` → `data{"bookable#<uuid>":
     [{start, end (ISO), fullday, title, organizer, is_owner}]}`.
+    **Tried on the real account (2026-12-08, queries only; this account has no resources)** with our
+    token, base `/1/calendar/pim`:
+    - `GET …/bookable-resources/all` (with or without `?with[]=permission`) → 200, `data: []`.
+      `GET …/bookable-resources` (no `/all`) → 403 `access_denied`.
+    - `POST …/bookable-resources/availability` with the body above → 200 `data: []`; without `start`
+      / `end` → 422 `validation_rule_required` for each (the zones and `rrule` are optional there).
+      `POST …/bookable-resources/{uuid}/availability` with an unknown uuid → 404 `object_not_found`
+      (`model: BookableResource`).
+    - `POST …/event/bookable-availability` `{"bookable_resource_uuids": [], "from", "to"}` (`Y-m-d
+      H:i:s`) → 200 `data: []`; an unknown uuid in the list → also `[]`, no error; without `from` /
+      `to` → 422 required.
+    - **An empty map comes as `[]`** (PHP's empty array), where a filled one is an object keyed by
+      uuid (`bookable#<uuid>` for busy times): read both.
+    - Not seen yet: a real resource, a filled availability answer, how an event with
+      `bookable_resource_id` books it (needs an account with resources; they are set up by an
+      organisation admin).
   - **Organisations**: `GET https://api.infomaniak.com/1/accounts` → `data[]{id, name}`.
 - **Event colours** offered by the apps (the calendar's colour first, as "Default"): Orange `#F97207`,
   Yellow `#ECB306`, Lime `#83BB03`, Emerald `#23A662`, Blue `#0C93EB`, Purple `#9346FF`, Magenta
