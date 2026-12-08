@@ -12,7 +12,7 @@ use anyhow::Result;
 use chrono::{DateTime, Datelike, Local, Months, NaiveDate};
 use serde_json::Value;
 
-use crate::api::{ApiError, InfomaniakApi};
+use crate::api::{ApiError, Contacts, InfomaniakApi};
 use crate::model::{
     self, local_timezone, random_kmeet_url, Contact, Event, Moved, OccurrenceOp, Profile, When,
 };
@@ -628,10 +628,17 @@ fn pull_contacts(store: &Store, api: &InfomaniakApi) -> Result<()> {
     if now - last < CONTACTS_EVERY {
         return Ok(());
     }
-    match api.contacts() {
-        Ok(list) => {
-            let contacts: Vec<Contact> = list.iter().filter_map(Contact::from_api).collect();
+    // the list's last ETag: unchanged since, the server answers 304 (only while the copy here is
+    // there to keep)
+    let etag = store
+        .meta("contacts_etag")?
+        .filter(|e| !e.is_empty() && !store.contacts().is_ok_and(|c| c.is_empty()));
+    match api.contacts(etag.as_deref()) {
+        Ok(Contacts::Unchanged) => {}
+        Ok(Contacts::List { items, etag }) => {
+            let contacts: Vec<Contact> = items.iter().filter_map(Contact::from_api).collect();
             store.replace_contacts(&contacts)?;
+            store.set_meta("contacts_etag", etag.as_deref().unwrap_or(""))?;
         }
         Err(ApiError::Network(m)) => return Err(ApiError::Network(m).into()),
         Err(e) => log::warn!("contacts not fetched: {e}"),

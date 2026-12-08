@@ -236,6 +236,64 @@ fn default_reminders_are_saved() {
     assert!(store.default_alarms().unwrap().is_empty());
 }
 
+/// The address book is pulled with the last ETag: unchanged, the server answers 304 and the copy here
+/// stays; changed, it comes whole again.
+#[test]
+fn contacts_pulled_again_only_when_changed() {
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let store = Store::open_in_memory().unwrap();
+    let answers = || -> (u64, u64) {
+        let v: serde_json::Value = ureq::get(&format!("{}/_mock/contacts_answers", mock.url))
+            .set("Authorization", "Bearer test-token")
+            .call()
+            .unwrap()
+            .into_json()
+            .unwrap();
+        let n = |k: &str| v["data"][k].as_u64().unwrap();
+        (n("full"), n("not_modified"))
+    };
+    // the hourly pull, due again
+    let next_hour = || store.set_meta("contacts_at", "0").unwrap();
+
+    run_once(&store, &api).unwrap();
+    assert_eq!(answers(), (1, 0));
+    assert_eq!(store.contacts().unwrap().len(), 2);
+
+    next_hour();
+    run_once(&store, &api).unwrap();
+    assert_eq!(answers(), (1, 1), "unchanged: 304");
+    assert_eq!(store.contacts().unwrap().len(), 2, "the copy here stays");
+
+    ureq::put(&format!("{}/_mock/contacts", mock.url))
+        .set("Authorization", "Bearer test-token")
+        .send_json(serde_json::json!([
+            {"id": 7, "name": "Anna Jensen", "emails": ["anna@example.com"]},
+            {"id": 9, "name": "Cai Holm", "emails": ["cai@example.com"]},
+        ]))
+        .unwrap();
+    next_hour();
+    run_once(&store, &api).unwrap();
+    assert_eq!(answers(), (2, 1), "changed: the whole list");
+    let names: Vec<String> = store
+        .contacts()
+        .unwrap()
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+    assert_eq!(names, ["Anna Jensen", "Cai Holm"]);
+
+    // a copy here that went missing is not kept empty by a 304
+    store.replace_contacts(&[]).unwrap();
+    next_hour();
+    run_once(&store, &api).unwrap();
+    assert_eq!(answers(), (3, 1));
+    assert_eq!(store.contacts().unwrap().len(), 2);
+}
+
 /// A series that began long before the sync window still has occurrences in it. When it is deleted on
 /// the server (say in the web app), the next pull must drop it here too.
 #[test]

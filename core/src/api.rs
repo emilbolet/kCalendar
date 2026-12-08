@@ -21,10 +21,56 @@ pub enum ApiError {
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
+/// The address book as `contacts()` got it.
+#[derive(Debug)]
+pub enum Contacts {
+    /// Not changed since the ETag sent along (HTTP 304).
+    Unchanged,
+    /// `data[]` with `id`, `name`, `emails[]`, and the list's ETag for next time.
+    List {
+        items: Vec<Value>,
+        etag: Option<String>,
+    },
+}
+
 pub struct InfomaniakApi {
     base: String,
     token: String,
     agent: ureq::Agent,
+}
+
+/// A successful answer's `data`.
+fn data(resp: ureq::Response) -> ApiResult<Value> {
+    let v: Value = resp
+        .into_json()
+        .map_err(|e| ApiError::Network(format!("bad answer: {e}")))?;
+    if v["result"] == "error" {
+        return Err(ApiError::Api {
+            status: 200,
+            message: describe(&v.to_string()),
+        });
+    }
+    Ok(v.get("data").cloned().unwrap_or(Value::Null))
+}
+
+/// A failed request as an `ApiError`.
+fn failure(method: &str, path: &str, query: &[(&str, &str)], e: ureq::Error) -> ApiError {
+    match e {
+        ureq::Error::Status(code, r) => {
+            let body = r.into_string().unwrap_or_default();
+            log::warn!("{method} {path} {query:?}: HTTP {code} {}", describe(&body));
+            match code {
+                401 | 403 => ApiError::Auth,
+                404 => ApiError::NotFound,
+                429 | 500..=599 => ApiError::Network(format!("HTTP {code}")),
+                _ => ApiError::Api {
+                    status: code,
+                    message: describe(&body),
+                },
+            }
+        }
+        ureq::Error::Transport(t) => ApiError::Network(t.to_string()),
+    }
 }
 
 /// `{"result": "error", "error": {"description": ...}}` → a short message.
@@ -58,13 +104,7 @@ impl InfomaniakApi {
         }
     }
 
-    fn call(
-        &self,
-        method: &str,
-        path: &str,
-        query: &[(&str, &str)],
-        body: Option<&Value>,
-    ) -> ApiResult<Value> {
+    fn request(&self, method: &str, path: &str, query: &[(&str, &str)]) -> ureq::Request {
         let mut req = self
             .agent
             .request(method, &format!("{}{}", self.base, path))
@@ -75,38 +115,22 @@ impl InfomaniakApi {
         }
         // method, path and query only: never the headers (the token is in them)
         log::debug!("{method} {path} {query:?}");
+        req
+    }
+
+    fn call(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+    ) -> ApiResult<Value> {
+        let req = self.request(method, path, query);
         let resp = match body {
             Some(b) => req.send_json(b),
             None => req.call(),
         };
-        match resp {
-            Ok(r) => {
-                let v: Value = r
-                    .into_json()
-                    .map_err(|e| ApiError::Network(format!("bad answer: {e}")))?;
-                if v["result"] == "error" {
-                    return Err(ApiError::Api {
-                        status: 200,
-                        message: describe(&v.to_string()),
-                    });
-                }
-                Ok(v.get("data").cloned().unwrap_or(Value::Null))
-            }
-            Err(ureq::Error::Status(code, r)) => {
-                let body = r.into_string().unwrap_or_default();
-                log::warn!("{method} {path} {query:?}: HTTP {code} {}", describe(&body));
-                Err(match code {
-                    401 | 403 => ApiError::Auth,
-                    404 => ApiError::NotFound,
-                    429 | 500..=599 => ApiError::Network(format!("HTTP {code}")),
-                    _ => ApiError::Api {
-                        status: code,
-                        message: describe(&body),
-                    },
-                })
-            }
-            Err(ureq::Error::Transport(t)) => Err(ApiError::Network(t.to_string())),
-        }
+        data(resp.map_err(|e| failure(method, path, query, e))?)
     }
 
     pub fn profile(&self) -> ApiResult<Value> {
@@ -237,15 +261,20 @@ impl InfomaniakApi {
 }
 
 impl InfomaniakApi {
-    /// The address book: `data[]` with `id`, `name`, `emails[]`.
-    pub fn contacts(&self) -> ApiResult<Vec<Value>> {
-        let data = self.call(
-            "GET",
-            "/1/calendar/pim/contact/all",
-            &[("with", "emails")],
-            None,
-        )?;
-        Ok(data.as_array().cloned().unwrap_or_default())
+    /// The address book, unless it is unchanged since `etag` (the list's ETag of the last time).
+    pub fn contacts(&self, etag: Option<&str>) -> ApiResult<Contacts> {
+        let (path, query) = ("/1/calendar/pim/contact/all", &[("with", "emails")]);
+        let mut req = self.request("GET", path, query);
+        if let Some(e) = etag {
+            req = req.set("If-None-Match", e);
+        }
+        let resp = req.call().map_err(|e| failure("GET", path, query, e))?;
+        if resp.status() == 304 {
+            return Ok(Contacts::Unchanged);
+        }
+        let etag = resp.header("etag").map(str::to_string);
+        let items = data(resp)?.as_array().cloned().unwrap_or_default();
+        Ok(Contacts::List { items, etag })
     }
 
     /// Creates a kMeet room and its calendar event. `start`/`end` are wall clock `Y-m-d H:i:s` in

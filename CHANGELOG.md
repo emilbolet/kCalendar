@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (0.8.1)
+
+- The hourly look at your address book downloads it only when it changed (the server says
+  "unchanged" otherwise), which matters for large address books.
+
 ## 0.8.0 (2026-12-07)
 
 - Preferences: **Default reminders** can be changed here (up to five, notification or e-mail, in

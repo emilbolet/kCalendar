@@ -27,7 +27,8 @@ core/               kcalendar-core: no UI, testable headless
   src/config.rs     paths (KCALENDAR_DATA_DIR), API base (KCALENDAR_API_BASE)
   src/secrets.rs    the token: KCALENDAR_TOKEN, else keyring (org.kcalendar.Token; not the Python app's), else a 0600
                     file; a non-default API base never touches the keyring (file in the data folder)
-  src/api.rs        InfomaniakApi (ureq, blocking), check_account() for the account window. ApiError: Network (offline/5xx/429), Auth (401/403), NotFound, Api
+  src/api.rs        InfomaniakApi (ureq, blocking), check_account() for the account window. ApiError: Network (offline/5xx/429), Auth (401/403), NotFound, Api;
+                    contacts() sends the list's last ETag (meta `contacts_etag`): Contacts::Unchanged on a 304
   src/model.rs      Calendar, Event, When (Timed/AllDay), Alarm (the API's `alarms`: read shape in, write shape
                     out: number + unit + type), from_api / to_api
   src/reminders.rs  due(): which reminders to show now (the events' notification alarms; e-mail / webhook ones

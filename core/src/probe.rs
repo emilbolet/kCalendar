@@ -147,8 +147,9 @@ pub fn collect(api: &InfomaniakApi) -> Value {
     );
     out.insert(
         "contacts_count".into(),
-        match api.contacts() {
-            Ok(c) => c.len().into(),
+        match api.contacts(None) {
+            Ok(crate::api::Contacts::List { items, .. }) => items.len().into(),
+            Ok(crate::api::Contacts::Unchanged) => Value::Null,
             Err(e) => error_info(&e),
         },
     );

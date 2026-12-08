@@ -1,5 +1,6 @@
 """A small fake of the Infomaniak calendar/kMeet API for testing kCalendar."""
 
+import hashlib
 import json
 import os
 import re
@@ -116,6 +117,11 @@ class FakeInfomaniak:
         self.clock = 0
         self.contacts = [{"id": 7, "name": "Anna Jensen", "emails": ["anna@example.com"]},
                          {"id": 8, "name": "Bo Larsen", "emails": ["bo@example.com"]}]
+        # Like the real one (2026-12-08): the list's ETag changes with every change to the address
+        # book (here a counter), not only with the content. For tests: how often the list went out
+        # whole and how often as 304 (GET /_mock/contacts_answers), a change (PUT /_mock/contacts).
+        self.contacts_changes = 0
+        self.contacts_answers = {"full": 0, "not_modified": 0}
         self.profile = {"id": 1, "email": "me@example.com", "display_name": "Me Myself",
                         "preferences": {"timezone": {"name": "Europe/Copenhagen"}}}
         # the account's default reminders for new events (GET /1/calendar/user?with=default_reminders)
@@ -251,10 +257,13 @@ def make_handler(fake):
         def log_message(self, *a):
             pass
 
-        def _send(self, code, obj):
-            raw = json.dumps(obj).encode()
+        def _send(self, code, obj, headers=()):
+            raw = json.dumps(obj).encode() if code != 304 else b""
             self.send_response(code)
-            self.send_header("Content-Type", "application/json")
+            for k, v in headers:
+                self.send_header(k, v)
+            if code != 304:
+                self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
@@ -337,7 +346,22 @@ def make_handler(fake):
                 if p == "/1/calendar/pim/calendar":
                     return ok({"calendars": fake.calendars})
                 if p == "/1/calendar/pim/contact/all":
-                    return ok(fake.contacts)
+                    # like the real one (2026-12-08): an ETag per query string (40 hex digits, no
+                    # quotes); a matching If-None-Match gets 304 without a body
+                    seed = f"{u.query}|{fake.contacts_changes}|{json.dumps(fake.contacts)}"
+                    etag = hashlib.sha1(seed.encode()).hexdigest()
+                    headers = [("ETag", etag), ("Cache-Control", "no-cache, private")]
+                    if self.headers.get("If-None-Match") == etag:
+                        fake.contacts_answers["not_modified"] += 1
+                        return self._send(304, None, headers)
+                    fake.contacts_answers["full"] += 1
+                    return self._send(200, {"result": "success", "data": fake.contacts}, headers)
+                if p == "/_mock/contacts" and method == "PUT":   # for tests: the address book changed
+                    fake.contacts = body
+                    fake.contacts_changes += 1
+                    return ok(True)
+                if p == "/_mock/contacts_answers":   # for tests
+                    return ok(fake.contacts_answers)
                 if p == "/1/calendar/pim/event" and method == "GET":
                     if q.get("calendar_id") == "103":
                         return self._send(500, {"result": "error", "error": {
