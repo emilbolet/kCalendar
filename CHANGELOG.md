@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.10.0)
+## 0.10.0 (2026-12-08)
 
 - A new look, closer to the kSuite web calendar: a **New event** button at the top of the sidebar
   (its arrow offers a kMeet meeting or a task), Today and the arrows on the left of the toolbar,
