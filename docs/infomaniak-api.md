@@ -287,7 +287,21 @@ Repos on github.com/Infomaniak: `multiplatform-calendar` (shared core, Kotlin Mu
       `addressbook_id`, `firstname`, `lastname`, `nickname`, `organization`, `note`, `categories`,
       `favorite`, `hidden`, `color`, `avatar`.
     - `https://mail.infomaniak.com/api/pim/contact/all` accepts our token as well (same answer).
-    - Not seen yet: that the ETag changes when a contact changes (no contact was edited).
+    - **The ETag follows changes** (2026-12-08, a throw-away contact in the own address book, deleted
+      afterwards): adding it, renaming it and deleting it each gave a new ETag, and the old one then
+      got 200 with the new list. After the delete the list was as before but the ETag was not the
+      morning's: it is not a hash of the visible content alone. So a 304 means "unchanged", a 200 may
+      be a list we already have.
+    - Address books: `GET /1/calendar/pim/addressbook` → `data{addressbooks[], default}` (`default`
+      was null); each has `id`, `uuid`, `name`, `permission` (`owner`, `admin` for a shared one),
+      `is_shared`, `ctag` (int, +1 on every change to a contact in it), `account_id`, `principal_uri`, ….
+    - Create: `POST /1/calendar/pim/contact` `{"addressbookId": n, "firstname", "lastname", "emails":
+      [{"value", "type"}]}` (camelCase `addressbookId`: required, 422 without it) → 201, `data` = the
+      new id. An email `type: "work"` came back as `{"type": "CUSTOM", "custom": "work"}`.
+    - `GET /1/calendar/pim/contact/{id}` (`with=emails`) gives one; `PUT` the same path with the create
+      body edits it (200, the contact).
+    - Delete: `DELETE /1/calendar/pim/addressbook/{book}/contact/{id}` → `data: true`. `DELETE
+      /1/calendar/pim/contact/{id}` does not exist (404 `method_not_found`).
   - **Bookable resources** (meeting rooms, equipment): `GET pim/bookable-resources/all` (mcp server:
     `?with[]=permission`) → `data[]` of `{uuid, name, color, category ("meeting_room", …),
     description, location, floor, capacity, equipments[]}`. An event's `bookable_resource_id` is that
