@@ -2,6 +2,7 @@
 // supplies the days; this file only draws them.
 
 import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
 
 export struct MiniDay {
     number: string,
@@ -98,7 +99,7 @@ export component MiniCalendar {
         if d.selected: Rectangle {
             y: 2px;
             height: parent.height - 4px;
-            background: Palette.accent-background.transparentize(0.8);
+            background: Theme.accent.transparentize(0.85);
         }
         Rectangle {
             x: 2px;
@@ -107,14 +108,14 @@ export component MiniCalendar {
             height: parent.height - 4px;
             border-radius: self.width / 2;
             background: d.today
-                ? Palette.accent-background
+                ? Theme.accent
                 : (touch.has-hover ? Palette.foreground.transparentize(0.88) : transparent);
         }
         Text {
             text: d.number;
             font-size: 12px;
             font-weight: d.today ? 700 : 400;
-            color: d.today ? Palette.accent-foreground : Palette.foreground;
+            color: d.today ? Theme.on-accent : Palette.foreground;
             opacity: d.in-month || d.today ? 1 : 0.4;
         }
         touch := TouchArea { clicked => { root.picked(i); } }

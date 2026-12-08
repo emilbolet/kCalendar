@@ -10,6 +10,7 @@ import { MiniCalendar, MiniDay } from "minical.slint";
 import { AccountWindow } from "account.slint";
 import { TaskWindow } from "task.slint";
 import { PreferencesWindow } from "preferences.slint";
+import { Theme, AccentButton, NewButton, SegmentedSwitch, IconButton, OutlineButton } from "theme.slint";
 
 export { Details, Person, EditorWindow, AccountWindow, PreferencesWindow, TaskWindow, Day, DayHeader, EventBox, AllDayBox, MonthCell, MonthChip, MiniDay }
 
@@ -45,12 +46,6 @@ export struct MoveQuestion {
     one: string,
     // a repeating event, not its first occurrence: move it and the later ones ("This and later")
     later: string,
-}
-
-// A toolbar button that shows whether it is the active choice.
-component ViewButton inherits Button {
-    in property <bool> active;
-    primary: self.active;
 }
 
 export component AppWindow inherits Window {
@@ -158,6 +153,9 @@ export component AppWindow inherits Window {
     // Rust asks for a redraw from the store (after a sync); handled on the UI thread
     callback data-changed();
 
+    // room for the sidebar (with the New button); else that button goes into the toolbar
+    property <bool> wide: root.width >= 900px;
+
     // Grid lines: a faint tint of the text colour, so they stay light in both light and dark.
     property <color> line: Palette.foreground.transparentize(0.88);
     property <color> strong-line: Palette.foreground.transparentize(0.75);
@@ -234,37 +232,59 @@ export component AppWindow inherits Window {
             width: parent.width;
             height: parent.height;
             // -- toolbar ----------------------------------------------------------------------
+            // the sidebar's New button stands in the toolbar when the sidebar does not fit
             HorizontalLayout {
-                padding: 6px;
+                padding: 8px;
+                padding-left: 12px;
                 spacing: 6px;
-                Button { text: "‹"; clicked => { root.previous(); } }
-                Button { text: "Today"; clicked => { root.today(); } }
-                Button { text: "›"; clicked => { root.next(); } }
+                if !root.wide: VerticalLayout {
+                    alignment: center;
+                    NewButton {
+                        compact: true;
+                        new-event => { root.new-event(); }
+                        new-meeting => { root.new-meeting(); }
+                        new-task => { root.new-task(); }
+                    }
+                }
+                if !root.wide: Rectangle { width: 6px; }
+                VerticalLayout {
+                    alignment: center;
+                    OutlineButton { text: "Today"; clicked => { root.today(); } }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton { text: "‹"; font-size: 22px; clicked => { root.previous(); } }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton { text: "›"; font-size: 22px; clicked => { root.next(); } }
+                }
                 Text {
                     text: root.range-title;
-                    font-weight: 700;
-                    font-size: 15px;
+                    font-weight: 600;
+                    font-size: 17px;
                     color: Palette.foreground;
                     horizontal-stretch: 1;
-                    horizontal-alignment: center;
                     vertical-alignment: center;
                     overflow: elide;
                 }
-                HorizontalLayout {
-                    spacing: 2px;
-                    ViewButton { text: "Day"; active: root.view == 0; clicked => { root.set-view(0); } }
-                    ViewButton { text: "Work week"; active: root.view == 1; clicked => { root.set-view(1); } }
-                    ViewButton { text: "Week"; active: root.view == 2; clicked => { root.set-view(2); } }
-                    ViewButton { text: "Month"; active: root.view == 3; clicked => { root.set-view(3); } }
+                VerticalLayout {
+                    alignment: center;
+                    SegmentedSwitch {
+                        items: ["Day", "Work week", "Week", "Month"];
+                        current: root.view;
+                        picked(i) => { root.set-view(i); }
+                    }
                 }
-                Rectangle { width: 6px; }
-                Button { text: "New event"; clicked => { root.new-event(); } }
-                Button { text: "Meeting"; clicked => { root.new-meeting(); } }
-                Button { text: "Sync now"; clicked => { root.sync-now(); } }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton { text: "↻"; clicked => { root.sync-now(); } }
+                }
             }
+            Rectangle { height: 1px; background: root.line; }
 
             if root.banner != "": Rectangle {
-                background: Palette.accent-background.transparentize(0.85);
+                background: Theme.accent.transparentize(0.88);
                 HorizontalLayout {
                     padding: 8px;
                     padding-left: 12px;
@@ -277,10 +297,12 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 1;
                         wrap: word-wrap;
                     }
-                    Button {
-                        text: "Connect…";
-                        primary: true;
-                        clicked => { root.account(); }
+                    VerticalLayout {
+                        alignment: center;
+                        AccentButton {
+                            text: "Connect…";
+                            clicked => { root.account(); }
+                        }
                     }
                 }
             }
@@ -288,11 +310,22 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 vertical-stretch: 1;
                 // -- sidebar (only when there is room) -------------------------------------------
-                if root.width >= 900px: VerticalLayout {
-                    padding: 10px;
-                    padding-top: 4px;
+                if root.wide: Rectangle {
+                  width: 240px;
+                  background: Theme.surface;
+                  VerticalLayout {
+                    padding: 12px;
+                    padding-top: 12px;
                     // the tasks list takes the height left
-                    width: 230px;
+                    HorizontalLayout {
+                        alignment: start;
+                        NewButton {
+                            new-event => { root.new-event(); }
+                            new-meeting => { root.new-meeting(); }
+                            new-task => { root.new-task(); }
+                        }
+                    }
+                    Rectangle { height: 12px; }
                     MiniCalendar {
                         title: root.mini-title;
                         days: root.mini-days;
@@ -303,28 +336,52 @@ export component AppWindow inherits Window {
                     }
                     if root.calendars.length > 0: Rectangle { height: 10px; }
                     if root.calendars.length > 0: Text {
-                        text: "Calendars";
+                        text: "My calendars";
                         font-size: 12px;
                         font-weight: 700;
                         color: Palette.foreground;
                         opacity: 0.75;
                     }
-                    for c[i] in root.calendars: HorizontalLayout {
-                        spacing: 6px;
-                        // the calendar's colour
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 10px;
-                                height: 10px;
-                                border-radius: 5px;
-                                background: c.color;
+                    for c[i] in root.calendars: Rectangle {
+                        height: 28px;
+                        border-radius: 6px;
+                        background: cal-touch.has-hover ? Theme.hover : transparent;
+                        HorizontalLayout {
+                            padding-left: 4px;
+                            spacing: 8px;
+                            // a tick box in the calendar's colour
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 16px;
+                                    height: 16px;
+                                    border-radius: 4px;
+                                    border-width: 2px;
+                                    border-color: c.color;
+                                    background: c.shown ? c.color : transparent;
+                                    if c.shown: Path {
+                                        x: 3px;
+                                        y: 4px;
+                                        width: 10px;
+                                        height: 8px;
+                                        commands: "M 0 4 L 3.5 7.5 L 10 0.5";
+                                        stroke: #ffffff;
+                                        stroke-width: 2px;
+                                    }
+                                }
+                            }
+                            Text {
+                                text: c.name;
+                                color: Palette.foreground;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
                             }
                         }
-                        CheckBox {
-                            text: c.name;
-                            checked: c.shown;
-                            toggled => { root.calendar-toggled(i, self.checked); }
+                        cal-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.calendar-toggled(i, !c.shown); }
                         }
                     }
 
@@ -411,7 +468,9 @@ export component AppWindow inherits Window {
                         checked: root.show-done;
                         toggled => { root.show-done-toggled(self.checked); }
                     }
+                  }
                 }
+                if root.wide: Rectangle { width: 1px; background: root.line; }
 
                 // -- the active view ------------------------------------------------------------
                 if root.view < 3: TimeGrid {
@@ -473,7 +532,7 @@ export component AppWindow inherits Window {
                         text: "Update now";
                         font-size: 12px;
                         font-weight: 700;
-                        color: Palette.accent-background;
+                        color: Theme.accent-text;
                         vertical-alignment: center;
                         TouchArea {
                             mouse-cursor: pointer;
@@ -483,7 +542,7 @@ export component AppWindow inherits Window {
                     if !root.update-busy: Text {
                         text: "Download";
                         font-size: 12px;
-                        color: Palette.accent-background;
+                        color: Theme.accent-text;
                         vertical-alignment: center;
                         TouchArea {
                             mouse-cursor: pointer;
@@ -493,7 +552,7 @@ export component AppWindow inherits Window {
                     Text {
                         text: "What’s new";
                         font-size: 12px;
-                        color: Palette.accent-background;
+                        color: Theme.accent-text;
                         vertical-alignment: center;
                         TouchArea {
                             mouse-cursor: pointer;
@@ -516,7 +575,7 @@ export component AppWindow inherits Window {
                 Text {
                     text: "Preferences…";
                     font-size: 12px;
-                    color: Palette.accent-background;
+                    color: Theme.accent-text;
                     vertical-alignment: center;
                     TouchArea {
                         mouse-cursor: pointer;
@@ -527,7 +586,7 @@ export component AppWindow inherits Window {
                 account-link := Text {
                     text: "Account…";
                     font-size: 12px;
-                    color: Palette.accent-background;
+                    color: Theme.accent-text;
                     vertical-alignment: center;
                     TouchArea {
                         mouse-cursor: pointer;

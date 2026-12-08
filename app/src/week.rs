@@ -78,16 +78,6 @@ fn try_color(hex: &str) -> Option<(u8, u8, u8)> {
     Some((p(0)?, p(2)?, p(4)?))
 }
 
-/// Dark or light text for a background, by relative luminance.
-pub fn text_on((r, g, b): (u8, u8, u8)) -> (u8, u8, u8) {
-    let lum = 0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32;
-    if lum > 158.0 {
-        (26, 26, 26)
-    } else {
-        (255, 255, 255)
-    }
-}
-
 fn hours(t: NaiveDateTime, day: NaiveDate) -> f32 {
     (t - day.and_hms_opt(0, 0, 0).unwrap()).num_minutes() as f32 / 60.0
 }
@@ -411,6 +401,5 @@ mod tests {
         assert_eq!(event_color(&ev, cal), (0xf9, 0x72, 0x07));
         ev.color = Some("bogus".into());
         assert_eq!(event_color(&ev, cal), cal, "unreadable: the calendar's");
-        assert_eq!(text_on((255, 255, 255)), (26, 26, 26));
     }
 }

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (0.10.0)
+
+- A new look, closer to the kSuite web calendar: a **New event** button at the top of the sidebar
+  (its arrow offers a kMeet meeting or a task), Today and the arrows on the left of the toolbar,
+  the views in one switch on the right, and sync as a small ↻ button. Events are drawn in a light
+  tint of their colour with a stripe on the left; today's date sits in a blue circle and the
+  current time line starts with a dot. The calendars' tick boxes take the calendars' colours.
+  kCalendar's blue no longer follows the desktop's accent colour. In a narrow window the New
+  button moves into the toolbar.
+
 ## 0.9.0 (2026-12-08)
 
 - Events can have a colour of their own: the editor offers the calendar's colour and the nine

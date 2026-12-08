@@ -1,0 +1,243 @@
+// kCalendar's own look on top of the std widgets: a fixed accent (not the desktop's), the primary
+// "New" button, the view switch, a small icon button, and how events are drawn (a light tint of their
+// colour, a solid stripe on the left, text in a deep shade of the colour). Light and dark both work.
+
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    // the accent: primary button, today, the active view, selections, links
+    out property <color> accent: #0098ff;
+    out property <color> accent-hover: #0086e0;
+    out property <color> accent-pressed: #0074c2;
+    out property <color> on-accent: #ffffff;
+    // the accent as text on the window's background (a little lighter on dark)
+    out property <color> accent-text: self.dark ? #4db8ff : #0080d6;
+    // the sidebar's and toolbar's surface, a step away from the grid's background
+    out property <color> surface: self.dark ? Palette.background.brighter(0.25) : Palette.background.darker(0.03);
+    out property <color> hover: Palette.foreground.transparentize(0.92);
+    out property <color> now: #e01b24;
+
+    // an event box's fill: its colour over the background, faint
+    public pure function event-fill(c: color) -> color {
+        return c.mix(Palette.background, self.dark ? 0.38 : 0.2);
+    }
+    // the text in a box: a deep shade of the colour (light on dark)
+    public pure function event-text(c: color) -> color {
+        return self.dark ? c.mix(#ffffff, 0.3) : c.mix(#000000, 0.45);
+    }
+}
+
+// A pill-shaped button in the accent colour, for the one main action.
+export component AccentButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 34px;
+    min-width: label.preferred-width + 28px;
+    border-radius: self.height / 2;
+    background: touch.pressed ? Theme.accent-pressed : touch.has-hover ? Theme.accent-hover : Theme.accent;
+    label := Text {
+        text: root.text;
+        color: Theme.on-accent;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A line in the New button's menu.
+component MenuRow inherits Rectangle {
+    in property <string> text;
+    in property <string> hint;
+    callback clicked();
+    height: 32px;
+    border-radius: 5px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.text;
+            color: Palette.foreground;
+            font-size: 13px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.hint;
+            color: Palette.foreground;
+            opacity: 0.5;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+// "+ New event" with a menu beside it (▾): an event, a kMeet meeting or a task.
+// `compact`: only "+" (a narrow window has no sidebar, the button goes into the toolbar).
+export component NewButton inherits Rectangle {
+    in property <bool> compact;
+    callback new-event();
+    callback new-meeting();
+    callback new-task();
+    height: 36px;
+    min-width: root.compact ? 64px : 140px;
+    border-radius: self.height / 2;
+    background: Theme.accent;
+    drop-shadow-blur: 4px;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-color: #00000030;
+
+    HorizontalLayout {
+        main := Rectangle {
+            horizontal-stretch: 1;
+            border-top-left-radius: root.height / 2;
+            border-bottom-left-radius: root.height / 2;
+            background: main-touch.pressed ? Theme.accent-pressed : main-touch.has-hover ? Theme.accent-hover : transparent;
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                Text {
+                    text: "+";
+                    color: Theme.on-accent;
+                    font-size: 20px;
+                    vertical-alignment: center;
+                }
+                if !root.compact: Text {
+                    text: "New event";
+                    color: Theme.on-accent;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+            main-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.new-event(); }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.on-accent.transparentize(0.6); }
+        more := Rectangle {
+            width: 30px;
+            border-top-right-radius: root.height / 2;
+            border-bottom-right-radius: root.height / 2;
+            background: more-touch.pressed ? Theme.accent-pressed : more-touch.has-hover ? Theme.accent-hover : transparent;
+            Path {
+                x: (parent.width - 10px) / 2 - 2px;
+                width: 10px;
+                height: 6px;
+                commands: "M 0 0 L 5 5 L 10 0";
+                stroke: Theme.on-accent;
+                stroke-width: 1.6px;
+            }
+            more-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { menu.show(); }
+            }
+        }
+    }
+
+    menu := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: 200px;
+        Rectangle {
+            background: Palette.background;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Palette.foreground.transparentize(0.85);
+            drop-shadow-blur: 12px;
+            drop-shadow-offset-y: 2px;
+            drop-shadow-color: #00000040;
+            VerticalLayout {
+                padding: 4px;
+                MenuRow { text: "Event"; hint: "Ctrl+N"; clicked => { menu.close(); root.new-event(); } }
+                MenuRow { text: "Meeting (kMeet)"; hint: "Ctrl+M"; clicked => { menu.close(); root.new-meeting(); } }
+                MenuRow { text: "Task"; hint: "Ctrl+T"; clicked => { menu.close(); root.new-task(); } }
+            }
+        }
+    }
+}
+
+// Choices side by side in one rounded frame, the chosen one filled with the accent.
+export component SegmentedSwitch inherits Rectangle {
+    in property <[string]> items;
+    in property <int> current;
+    callback picked(int);
+    height: 32px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Palette.foreground.transparentize(0.8);
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        for t[i] in root.items: Rectangle {
+            min-width: label.preferred-width + 24px;
+            border-radius: 6px;
+            background: i == root.current ? Theme.accent : touch.has-hover ? Theme.hover : transparent;
+            label := Text {
+                text: t;
+                color: i == root.current ? Theme.on-accent : Palette.foreground;
+                font-size: 13px;
+                font-weight: i == root.current ? 600 : 400;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.picked(i); }
+            }
+        }
+    }
+}
+
+// A flat, round button with a short text or glyph (‹ › ↻): a tint on hover.
+export component IconButton inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size: 18px;
+    callback clicked();
+    width: 32px;
+    height: 32px;
+    border-radius: self.height / 2;
+    background: touch.pressed ? Palette.foreground.transparentize(0.85) : touch.has-hover ? Theme.hover : transparent;
+    Text {
+        text: root.text;
+        color: Palette.foreground;
+        font-size: root.font-size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A flat button with a frame (Today).
+export component OutlineButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 32px;
+    min-width: label.preferred-width + 24px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Palette.foreground.transparentize(0.8);
+    background: touch.pressed ? Palette.foreground.transparentize(0.85) : touch.has-hover ? Theme.hover : transparent;
+    label := Text {
+        text: root.text;
+        color: Palette.foreground;
+        font-size: 13px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

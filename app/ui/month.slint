@@ -2,6 +2,7 @@
 // goes where and in which order; this file decides how many fit and draws them.
 
 import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
 
 export struct MonthCell {
     number: string,
@@ -21,7 +22,6 @@ export struct MonthChip {
     time: string,
     long: bool,
     color: color,
-    text-color: color,
     dirty: bool,
     // Infomaniak refused its last change: outlined in red
     error: bool,
@@ -89,13 +89,13 @@ export component MonthView {
             width: 22px;
             height: 22px;
             border-radius: 11px;
-            background: c.today ? Palette.accent-background
+            background: c.today ? Theme.accent
                 : (number-touch.has-hover ? Palette.foreground.transparentize(0.88) : transparent);
             Text {
                 text: c.number;
                 font-size: 12px;
                 font-weight: 700;
-                color: c.today ? Palette.accent-foreground : Palette.foreground;
+                color: c.today ? Theme.on-accent : Palette.foreground;
                 opacity: c.in-month || c.today ? 1 : 0.45;
             }
             number-touch := TouchArea { clicked => { root.day-clicked(i); } }
@@ -127,15 +127,17 @@ export component MonthView {
         width: root.cw - 6px;
         height: root.chip-h;
         border-radius: 4px;
-        background: e.long ? e.color : (touch.has-hover ? Palette.foreground.transparentize(0.9) : transparent);
+        background: e.long ? Theme.event-fill(e.color) : (touch.has-hover ? Theme.hover : transparent);
         opacity: self.dragged ? 0.35 : (e.dirty ? 0.7 : 1);
         border-width: e.error ? 2px : 0px;
         border-color: #e01b24;
+        clip: true;
+        if e.long: Rectangle { x: 0; width: 3px; background: e.color; }
         if e.long: Text {
-            x: 6px;
-            width: parent.width - 10px;
+            x: 8px;
+            width: parent.width - 12px;
             text: e.title;
-            color: e.text-color;
+            color: Theme.event-text(e.color);
             font-size: 11px;
             font-weight: 700;
             overflow: elide;
@@ -211,19 +213,21 @@ export component MonthView {
         width: root.cw;
         height: root.ch;
         border-width: 2px;
-        border-color: Palette.accent-background;
+        border-color: Theme.accent;
         Rectangle {
             x: 3px;
             y: root.chip-top;
             width: parent.width - 6px;
             height: root.chip-h;
             border-radius: 4px;
-            background: ghost.e.color;
+            background: Theme.event-fill(ghost.e.color);
+            border-width: 1px;
+            border-color: ghost.e.color;
             Text {
-                x: 6px;
-                width: parent.width - 10px;
+                x: 8px;
+                width: parent.width - 12px;
                 text: (ghost.e.time != "" ? ghost.e.time + " " : "") + ghost.e.title;
-                color: ghost.e.text-color;
+                color: Theme.event-text(ghost.e.color);
                 font-size: 11px;
                 font-weight: 700;
                 overflow: elide;
