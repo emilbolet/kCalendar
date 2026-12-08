@@ -9,7 +9,7 @@ import { MonthView, MonthCell, MonthChip } from "month.slint";
 import { MiniCalendar, MiniDay } from "minical.slint";
 import { TaskWindow } from "task.slint";
 import { SettingsWindow } from "settings.slint";
-import { Theme, AccentButton, CheckBox, NewButton, SegmentedSwitch, IconButton, OutlineButton } from "theme.slint";
+import { Theme, AccentButton, CheckBox, NewButton, SegmentedSwitch, IconButton, OutlineButton, SidebarButton } from "theme.slint";
 
 export { Details, Person, EditorWindow, SettingsWindow, TaskWindow, Day, DayHeader, EventBox, AllDayBox, MonthCell, MonthChip, MiniDay }
 
@@ -45,6 +45,186 @@ export struct MoveQuestion {
     one: string,
     // a repeating event, not its first occurrence: move it and the later ones ("This and later")
     later: string,
+}
+
+// The sidebar: New button, mini calendar, calendars, tasks. Beside the view in a wide window, or a
+// panel over it (AppWindow decides where; this is only what is in it).
+component Sidebar inherits Rectangle {
+    in property <string> mini-title;
+    in property <[MiniDay]> mini-days;
+    in property <[int]> mini-weeks;
+    in property <[CalendarRow]> calendars;
+    in property <[TaskRow]> task-rows;
+    in property <bool> show-done;
+    in property <int> done-count;
+    callback mini-prev();
+    callback mini-next();
+    callback mini-picked(int);
+    callback calendar-toggled(int, bool);
+    callback task-toggled(int, bool);
+    callback open-task(int);
+    callback show-done-toggled(bool);
+    callback new-event();
+    callback new-meeting();
+    callback new-task();
+    width: 240px;
+    background: Theme.surface;
+    VerticalLayout {
+        padding: 12px;
+        padding-top: 12px;
+        // the tasks list takes the height left
+        HorizontalLayout {
+            alignment: start;
+            NewButton {
+                new-event => { root.new-event(); }
+                new-meeting => { root.new-meeting(); }
+                new-task => { root.new-task(); }
+            }
+        }
+        Rectangle { height: 12px; }
+        MiniCalendar {
+            title: root.mini-title;
+            days: root.mini-days;
+            weeks: root.mini-weeks;
+            prev => { root.mini-prev(); }
+            next => { root.mini-next(); }
+            picked(i) => { root.mini-picked(i); }
+        }
+        if root.calendars.length > 0: Rectangle { height: 10px; }
+        if root.calendars.length > 0: Text {
+            text: "My calendars";
+            font-size: 12px;
+            font-weight: 700;
+            color: Palette.foreground;
+            opacity: 0.75;
+        }
+        for c[i] in root.calendars: Rectangle {
+            height: 28px;
+            border-radius: 6px;
+            background: cal-touch.has-hover ? Theme.hover : transparent;
+            HorizontalLayout {
+                padding-left: 4px;
+                spacing: 8px;
+                // a tick box in the calendar's colour
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 16px;
+                        height: 16px;
+                        border-radius: 4px;
+                        border-width: 2px;
+                        border-color: c.color;
+                        background: c.shown ? c.color : transparent;
+                        if c.shown: Path {
+                            x: 3px;
+                            y: 4px;
+                            width: 10px;
+                            height: 8px;
+                            commands: "M 0 4 L 3.5 7.5 L 10 0.5";
+                            stroke: #ffffff;
+                            stroke-width: 2px;
+                        }
+                    }
+                }
+                Text {
+                    text: c.name;
+                    color: Palette.foreground;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+            }
+            cal-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.calendar-toggled(i, !c.shown); }
+            }
+        }
+
+        // -- tasks --------------------------------------------------------------
+        if root.calendars.length > 0: Rectangle { height: 10px; }
+        if root.calendars.length > 0: HorizontalLayout {
+            Text {
+                text: "Tasks";
+                font-size: 12px;
+                font-weight: 700;
+                color: Palette.foreground;
+                opacity: 0.75;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                border-radius: 11px;
+                background: add-task.has-hover ? Palette.foreground.transparentize(0.9) : transparent;
+                Text {
+                    text: "+";
+                    font-size: 16px;
+                    color: Palette.foreground;
+                }
+                add-task := TouchArea { clicked => { root.new-task(); } }
+            }
+        }
+        if root.calendars.length > 0: ScrollView {
+            vertical-stretch: 1;
+            min-height: 60px;
+            VerticalLayout {
+                alignment: start;
+                spacing: 2px;
+                for t in root.task-rows: HorizontalLayout {
+                    spacing: 4px;
+                    CheckBox {
+                        checked: t.done;
+                        enabled: t.editable;
+                        toggled => { root.task-toggled(t.id, self.checked); }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-height: 24px;
+                        title-text := Text {
+                            x: 0;
+                            width: parent.width - due-label.width - 4px;
+                            text: t.title;
+                            color: t.error ? #e01b24 : Palette.foreground;
+                            opacity: t.done ? 0.5 : 1.0;
+                            font-size: 13px;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        // done: struck through (Slint text has no strike-through)
+                        if t.done: Rectangle {
+                            x: 0;
+                            y: parent.height / 2;
+                            width: min(title-text.preferred-width, title-text.width);
+                            height: 1px;
+                            background: Palette.foreground.transparentize(0.5);
+                        }
+                        due-label := Text {
+                            x: parent.width - self.width;
+                            text: t.due;
+                            color: t.overdue ? #e01b24 : Palette.foreground;
+                            opacity: t.overdue ? 1.0 : 0.6;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                        TouchArea { clicked => { root.open-task(t.id); } }
+                    }
+                }
+                if root.task-rows.length == 0: Text {
+                    text: root.show-done ? "No tasks" : "Nothing to do";
+                    font-size: 12px;
+                    color: Palette.foreground;
+                    opacity: 0.5;
+                }
+            }
+        }
+        if root.calendars.length > 0 && (root.done-count > 0 || root.show-done): CheckBox {
+            text: "Show done (" + root.done-count + ")";
+            checked: root.show-done;
+            toggled => { root.show-done-toggled(self.checked); }
+        }
+    }
 }
 
 export component AppWindow inherits Window {
@@ -153,8 +333,22 @@ export component AppWindow inherits Window {
     // Rust asks for a redraw from the store (after a sync); handled on the UI thread
     callback data-changed();
 
-    // room for the sidebar (with the New button); else that button goes into the toolbar
+    // room for the sidebar beside the view; narrower, ☰ opens it as a panel over the view
     property <bool> wide: root.width >= 900px;
+    // a wide window shows the sidebar (☰ switches it; Rust keeps the choice in the settings)
+    in-out property <bool> sidebar-shown: true;
+    callback sidebar-toggled(bool);
+    // a narrow window: the sidebar is open over the view
+    property <bool> drawer-open;
+    changed wide => { root.drawer-open = false; }
+    function toggle-sidebar() {
+        if (root.wide) {
+            root.sidebar-shown = !root.sidebar-shown;
+            root.sidebar-toggled(root.sidebar-shown);
+        } else {
+            root.drawer-open = !root.drawer-open;
+        }
+    }
 
     // Grid lines: a faint tint of the text colour, so they stay light in both light and dark.
     property <color> line: Palette.foreground.transparentize(0.88);
@@ -214,6 +408,7 @@ export component AppWindow inherits Window {
                 if (event.text == ",") { root.settings(); return accept; }
                 return reject;
             }
+            if (event.text == Key.Escape && root.drawer-open) { root.drawer-open = false; return accept; }
             if (event.text == Key.LeftArrow) { root.previous(); return accept; }
             if (event.text == Key.RightArrow) { root.next(); return accept; }
             if (event.text == "t") { root.today(); return accept; }
@@ -232,12 +427,17 @@ export component AppWindow inherits Window {
             width: parent.width;
             height: parent.height;
             // -- toolbar ----------------------------------------------------------------------
-            // the sidebar's New button stands in the toolbar when the sidebar does not fit
+            // ☰ first; the sidebar's New button stands in the toolbar while the sidebar is not beside
+            // the view
             HorizontalLayout {
                 padding: 8px;
-                padding-left: 12px;
+                padding-left: 8px;
                 spacing: 6px;
-                if !root.wide: VerticalLayout {
+                VerticalLayout {
+                    alignment: center;
+                    SidebarButton { clicked => { root.toggle-sidebar(); } }
+                }
+                if !(root.wide && root.sidebar-shown): VerticalLayout {
                     alignment: center;
                     NewButton {
                         compact: true;
@@ -246,7 +446,7 @@ export component AppWindow inherits Window {
                         new-task => { root.new-task(); }
                     }
                 }
-                if !root.wide: Rectangle { width: 6px; }
+                if !(root.wide && root.sidebar-shown): Rectangle { width: 6px; }
                 VerticalLayout {
                     alignment: center;
                     OutlineButton { text: "Today"; clicked => { root.today(); } }
@@ -307,170 +507,10 @@ export component AppWindow inherits Window {
                 }
             }
 
-            HorizontalLayout {
+            content := HorizontalLayout {
                 vertical-stretch: 1;
-                // -- sidebar (only when there is room) -------------------------------------------
-                if root.wide: Rectangle {
-                  width: 240px;
-                  background: Theme.surface;
-                  VerticalLayout {
-                    padding: 12px;
-                    padding-top: 12px;
-                    // the tasks list takes the height left
-                    HorizontalLayout {
-                        alignment: start;
-                        NewButton {
-                            new-event => { root.new-event(); }
-                            new-meeting => { root.new-meeting(); }
-                            new-task => { root.new-task(); }
-                        }
-                    }
-                    Rectangle { height: 12px; }
-                    MiniCalendar {
-                        title: root.mini-title;
-                        days: root.mini-days;
-                        weeks: root.mini-weeks;
-                        prev => { root.mini-prev(); }
-                        next => { root.mini-next(); }
-                        picked(i) => { root.mini-picked(i); }
-                    }
-                    if root.calendars.length > 0: Rectangle { height: 10px; }
-                    if root.calendars.length > 0: Text {
-                        text: "My calendars";
-                        font-size: 12px;
-                        font-weight: 700;
-                        color: Palette.foreground;
-                        opacity: 0.75;
-                    }
-                    for c[i] in root.calendars: Rectangle {
-                        height: 28px;
-                        border-radius: 6px;
-                        background: cal-touch.has-hover ? Theme.hover : transparent;
-                        HorizontalLayout {
-                            padding-left: 4px;
-                            spacing: 8px;
-                            // a tick box in the calendar's colour
-                            VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    width: 16px;
-                                    height: 16px;
-                                    border-radius: 4px;
-                                    border-width: 2px;
-                                    border-color: c.color;
-                                    background: c.shown ? c.color : transparent;
-                                    if c.shown: Path {
-                                        x: 3px;
-                                        y: 4px;
-                                        width: 10px;
-                                        height: 8px;
-                                        commands: "M 0 4 L 3.5 7.5 L 10 0.5";
-                                        stroke: #ffffff;
-                                        stroke-width: 2px;
-                                    }
-                                }
-                            }
-                            Text {
-                                text: c.name;
-                                color: Palette.foreground;
-                                font-size: 13px;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                horizontal-stretch: 1;
-                            }
-                        }
-                        cal-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.calendar-toggled(i, !c.shown); }
-                        }
-                    }
-
-                    // -- tasks --------------------------------------------------------------
-                    if root.calendars.length > 0: Rectangle { height: 10px; }
-                    if root.calendars.length > 0: HorizontalLayout {
-                        Text {
-                            text: "Tasks";
-                            font-size: 12px;
-                            font-weight: 700;
-                            color: Palette.foreground;
-                            opacity: 0.75;
-                            vertical-alignment: center;
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                        Rectangle {
-                            width: 22px;
-                            height: 22px;
-                            border-radius: 11px;
-                            background: add-task.has-hover ? Palette.foreground.transparentize(0.9) : transparent;
-                            Text {
-                                text: "+";
-                                font-size: 16px;
-                                color: Palette.foreground;
-                            }
-                            add-task := TouchArea { clicked => { root.new-task(); } }
-                        }
-                    }
-                    if root.calendars.length > 0: ScrollView {
-                        vertical-stretch: 1;
-                        min-height: 60px;
-                        VerticalLayout {
-                            alignment: start;
-                            spacing: 2px;
-                            for t in root.task-rows: HorizontalLayout {
-                                spacing: 4px;
-                                CheckBox {
-                                    checked: t.done;
-                                    enabled: t.editable;
-                                    toggled => { root.task-toggled(t.id, self.checked); }
-                                }
-                                Rectangle {
-                                    horizontal-stretch: 1;
-                                    min-height: 24px;
-                                    title-text := Text {
-                                        x: 0;
-                                        width: parent.width - due-label.width - 4px;
-                                        text: t.title;
-                                        color: t.error ? #e01b24 : Palette.foreground;
-                                        opacity: t.done ? 0.5 : 1.0;
-                                        font-size: 13px;
-                                        overflow: elide;
-                                        vertical-alignment: center;
-                                    }
-                                    // done: struck through (Slint text has no strike-through)
-                                    if t.done: Rectangle {
-                                        x: 0;
-                                        y: parent.height / 2;
-                                        width: min(title-text.preferred-width, title-text.width);
-                                        height: 1px;
-                                        background: Palette.foreground.transparentize(0.5);
-                                    }
-                                    due-label := Text {
-                                        x: parent.width - self.width;
-                                        text: t.due;
-                                        color: t.overdue ? #e01b24 : Palette.foreground;
-                                        opacity: t.overdue ? 1.0 : 0.6;
-                                        font-size: 11px;
-                                        vertical-alignment: center;
-                                    }
-                                    TouchArea { clicked => { root.open-task(t.id); } }
-                                }
-                            }
-                            if root.task-rows.length == 0: Text {
-                                text: root.show-done ? "No tasks" : "Nothing to do";
-                                font-size: 12px;
-                                color: Palette.foreground;
-                                opacity: 0.5;
-                            }
-                        }
-                    }
-                    if root.calendars.length > 0 && (root.done-count > 0 || root.show-done): CheckBox {
-                        text: "Show done (" + root.done-count + ")";
-                        checked: root.show-done;
-                        toggled => { root.show-done-toggled(self.checked); }
-                    }
-                  }
-                }
-                if root.wide: Rectangle { width: 1px; background: root.line; }
+                // -- room for the sidebar, drawn over it below (only when there is room) ---------
+                if root.wide && root.sidebar-shown: Rectangle { width: 241px; }
 
                 // -- the active view ------------------------------------------------------------
                 if root.view < 3: TimeGrid {
@@ -584,6 +624,50 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    // -- the sidebar: beside the view (wide, in the room kept for it), or a panel over it ------
+    // a narrow window's panel: a click beside it closes it
+    if root.drawer-open && !root.wide: Rectangle {
+        y: content.y;
+        height: content.height;
+        background: #00000030;
+        TouchArea { clicked => { root.drawer-open = false; } }
+    }
+    if (root.wide && root.sidebar-shown) || root.drawer-open: Sidebar {
+        x: 0;
+        y: content.y;
+        height: content.height;
+        drop-shadow-blur: root.wide ? 0 : 16px;
+        drop-shadow-color: #00000050;
+        mini-title: root.mini-title;
+        mini-days: root.mini-days;
+        mini-weeks: root.mini-weeks;
+        calendars: root.calendars;
+        task-rows: root.task-rows;
+        show-done: root.show-done;
+        done-count: root.done-count;
+        mini-prev => { root.mini-prev(); }
+        mini-next => { root.mini-next(); }
+        // a day picked in the panel: show it, and the panel steps aside
+        mini-picked(i) => {
+            root.drawer-open = false;
+            root.mini-picked(i);
+        }
+        calendar-toggled(i, shown) => { root.calendar-toggled(i, shown); }
+        task-toggled(id, done) => { root.task-toggled(id, done); }
+        open-task(id) => { root.open-task(id); }
+        show-done-toggled(show) => { root.show-done-toggled(show); }
+        new-event => { root.drawer-open = false; root.new-event(); }
+        new-meeting => { root.drawer-open = false; root.new-meeting(); }
+        new-task => { root.drawer-open = false; root.new-task(); }
+    }
+    if root.wide && root.sidebar-shown: Rectangle {
+        x: 240px;
+        y: content.y;
+        width: 1px;
+        height: content.height;
+        background: root.line;
     }
 
     // -- the question after a drag (a repeating event, or one with participants) ------------

@@ -21,6 +21,8 @@ pub struct Settings {
     pub show_done_tasks: bool,
     /// Ask GitHub every few hours whether there is a newer kCalendar (`update`).
     pub check_updates: bool,
+    /// A wide window shows the sidebar (☰ hides it; a narrow one opens it over the view).
+    pub sidebar: bool,
 }
 
 impl Default for Settings {
@@ -32,6 +34,7 @@ impl Default for Settings {
             view: "week".into(),
             show_done_tasks: false,
             check_updates: true,
+            sidebar: true,
         }
     }
 }

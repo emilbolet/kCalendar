@@ -62,7 +62,9 @@ core/               kcalendar-core: no UI, testable headless
                     events); interval from the preferences, 30 s retries while offline
   tests/mock_sync.rs  end-to-end sync against the mock server
 app/                kcalendar: the Slint UI
-  ui/app.slint      main window (toolbar, header + all-day row, time grid, status line, details popup)
+  ui/app.slint      main window (toolbar, header + all-day row, time grid, status line, details popup);
+                    Sidebar: drawn over the view, beside it when wide (a gap is kept in the layout), else a
+                    panel opened by ☰ (settings `sidebar` = shown when wide)
   ui/theme.slint    Theme global (fixed accent, event fill / text from the event's colour) + own controls:
                     NewButton (New event + menu), SegmentedSwitch (views), IconButton, OutlineButton, AccentButton
                     (a window's main action; `danger` red), CheckBox (replaces std's: import it from here)

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (0.12.0)
+
+- A ☰ button at the left of the toolbar shows or hides the sidebar (mini calendar, calendars,
+  tasks). In a wide window the choice is remembered; in a narrow one, where the sidebar used to be
+  out of reach, it opens over the calendar and closes when you click beside it, press Escape or
+  pick a day.
+
 ## 0.11.0 (2026-12-08)
 
 - **Settings**: one window (Settings… in the status line, or Ctrl+,) with pages for General (sync,

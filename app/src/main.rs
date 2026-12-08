@@ -940,6 +940,18 @@ fn main() -> Result<()> {
             changed();
         }
     });
+    ui.set_sidebar_shown(state.borrow().settings.borrow().sidebar);
+    ui.on_sidebar_toggled({
+        let state = state.clone();
+        move |shown| {
+            let s = state.borrow();
+            let mut settings = s.settings.borrow_mut();
+            settings.sidebar = shown;
+            if let Err(e) = settings.save(&s.settings_file) {
+                log::warn!("setting not saved: {e:#}");
+            }
+        }
+    });
     ui.on_show_done_toggled({
         let (state, changed) = (state.clone(), changed.clone());
         move |show| {

@@ -76,6 +76,7 @@ with the API's answers, titles, names, places and e-mail addresses removed, for 
 | Event details | Click an event: join kMeet, copy the link, see who accepted, edit or delete |
 | Views | Day / Work week / Week / Month (D, X, W, M), ← → to page, T for today |
 | Show or hide calendars | Tick boxes under the mini calendar |
+| Sidebar | ☰ at the left of the toolbar shows or hides it (in a narrow window it opens over the calendar) |
 | Sync now | The ↻ button or Ctrl+R (it also syncs every few minutes, and soon after the network returns) |
 | Settings | **Settings…** in the status line or Ctrl+,: sync, start at login, default reminders, the Infomaniak account, updates, about |
 | Quit | Ctrl+Q or the tray icon's Quit (closing the window keeps it running for reminders) |
