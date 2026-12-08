@@ -1,6 +1,8 @@
-//! The Preferences window. Every change is saved at once and handed to the app through `on_change`
-//! (the sync interval to the engine, the tray's checkmark). The account's default reminders go to
-//! the store (`save_default_alarms`) and kSuite with the next sync. One window, kept and reused.
+//! The Settings window (ui/settings.slint): General, Reminders, Account, Updates, About. Every
+//! change is saved at once and handed to the app through `on_change` (the sync interval to the
+//! engine, the tray's checkmark). The account's default reminders go to the store
+//! (`save_default_alarms`) and kSuite with the next sync; the Account page is `account.rs`, the
+//! Updates page shows `update::Updates`. One window, kept and reused.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -11,23 +13,35 @@ use anyhow::Result;
 use kcalendar_core::reminders::MAX_ALARMS;
 use kcalendar_core::settings::{Settings, SYNC_MINUTES_MAX, SYNC_MINUTES_MIN};
 use kcalendar_core::store::Store;
+use kcalendar_core::VERSION;
 use slint::ComponentHandle;
 
+use crate::account::Account;
 use crate::edit_window::{reminder_rows, strings};
 use crate::editor::{alarms_of, AlarmField, ALARM_KINDS, ALARM_UNITS};
+use crate::update::{self, Updates};
 
-use crate::PreferencesWindow;
+use crate::SettingsWindow;
+
+/// The pages opened from elsewhere, numbered as `page` in settings.slint (0 General, 1 Reminders,
+/// 2 Account, 3 Updates, 4 About).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    Account = 2,
+}
 
 #[derive(Clone)]
-pub struct Preferences {
+pub struct SettingsPanel {
     settings: Rc<RefCell<Settings>>,
     file: PathBuf,
     /// Whether "keep running" can work here (a tray icon, or Linux where a second start shows it).
     can_keep_running: bool,
-    window: Rc<RefCell<Option<PreferencesWindow>>>,
+    window: Rc<RefCell<Option<SettingsWindow>>>,
     /// Something changed (settings or start at login): apply it.
     on_change: Rc<dyn Fn()>,
-    on_account: Rc<dyn Fn()>,
+    account: Account,
+    updates: Updates,
+    data_folder: PathBuf,
     store: Arc<Store>,
     /// Push the default reminders soon.
     request_sync: Rc<dyn Fn()>,
@@ -35,35 +49,67 @@ pub struct Preferences {
     alarms: Rc<RefCell<Vec<AlarmField>>>,
 }
 
-impl Preferences {
-    pub fn new(
-        settings: Rc<RefCell<Settings>>,
-        file: PathBuf,
-        can_keep_running: bool,
-        on_change: Rc<dyn Fn()>,
-        on_account: Rc<dyn Fn()>,
-        store: Arc<Store>,
-        request_sync: Rc<dyn Fn()>,
-    ) -> Preferences {
-        Preferences {
+/// What `SettingsPanel::new` needs from main.rs.
+pub struct Parts {
+    pub settings: Rc<RefCell<Settings>>,
+    pub file: PathBuf,
+    pub can_keep_running: bool,
+    pub on_change: Rc<dyn Fn()>,
+    pub account: Account,
+    pub updates: Updates,
+    pub data_folder: PathBuf,
+    pub store: Arc<Store>,
+    pub request_sync: Rc<dyn Fn()>,
+}
+
+impl SettingsPanel {
+    pub fn new(p: Parts) -> SettingsPanel {
+        let Parts {
+            settings,
+            file,
+            can_keep_running,
+            on_change,
+            account,
+            updates,
+            data_folder,
+            store,
+            request_sync,
+        } = p;
+        let panel = SettingsPanel {
             settings,
             file,
             can_keep_running,
             window: Rc::new(RefCell::new(None)),
             on_change,
-            on_account,
+            account,
+            updates,
+            data_folder,
             store,
             request_sync,
             alarms: Rc::new(RefCell::new(Vec::new())),
-        }
+        };
+        // the Updates page follows checks and installs while it is open
+        panel.updates.on_change({
+            let panel = panel.clone();
+            move || {
+                if let Some(w) = panel.window.borrow().as_ref() {
+                    panel.show_updates(w);
+                }
+            }
+        });
+        panel
     }
 
-    pub fn open(&self) -> Result<()> {
+    /// Opens the window on `page` (None: where it was last).
+    pub fn open(&self, page: Option<Page>) -> Result<()> {
         if self.window.borrow().is_none() {
             *self.window.borrow_mut() = Some(self.build()?);
         }
         let slot = self.window.borrow();
         let w = slot.as_ref().expect("just made");
+        if let Some(p) = page {
+            w.set_page(p as i32);
+        }
         let s = self.settings.borrow().clone();
         w.set_sync_minutes(s.sync_minutes as i32);
         w.set_keep_running(s.keep_running && self.can_keep_running);
@@ -78,8 +124,23 @@ impl Preferences {
         *self.alarms.borrow_mut() = defaults.iter().map(AlarmField::from_alarm).collect();
         self.show_alarms(w);
         w.set_reminder_error("".into());
+        self.account.show(w);
+        self.show_updates(w);
         w.show()?;
         Ok(())
+    }
+
+    fn show_updates(&self, w: &SettingsWindow) {
+        let st = self.updates.status();
+        let (words, is_error) = update::status_words(&st, VERSION);
+        w.set_update_status(words.into());
+        w.set_update_status_is_error(is_error);
+        w.set_update_checked(update::checked_words(st.checked_at, chrono::Local::now()).into());
+        w.set_update_available(st.available.is_some());
+        w.set_update_can_install(st.can_install);
+        w.set_update_busy(st.installing);
+        w.set_update_checking(st.checking);
+        w.set_update_how(update::how_words(st.install).into());
     }
 
     /// Changes the settings, saves them and tells the app.
@@ -96,14 +157,14 @@ impl Preferences {
 
     /// The lines, after one came or went (typing changes only `alarms`: a new model would take the
     /// focus away).
-    fn show_alarms(&self, w: &PreferencesWindow) {
+    fn show_alarms(&self, w: &SettingsWindow) {
         let fields = self.alarms.borrow();
         w.set_reminders(reminder_rows(&fields));
         w.set_can_add_reminder(fields.len() < MAX_ALARMS);
     }
 
     /// Saves the lines as the default reminders when they all read and differ from the saved ones.
-    fn save_alarms(&self, w: &PreferencesWindow) {
+    fn save_alarms(&self, w: &SettingsWindow) {
         let read = alarms_of(&self.alarms.borrow());
         match read {
             Ok(alarms) => {
@@ -120,8 +181,42 @@ impl Preferences {
         }
     }
 
-    fn build(&self) -> Result<PreferencesWindow> {
-        let w = PreferencesWindow::new()?;
+    fn build(&self) -> Result<SettingsWindow> {
+        let w = SettingsWindow::new()?;
+        self.account.wire(&w);
+        w.set_version(VERSION.into());
+        w.set_authors(env!("CARGO_PKG_AUTHORS").replace(':', ", ").into());
+        w.set_data_folder(self.data_folder.display().to_string().into());
+        w.set_system(format!("{} {}", std::env::consts::OS, std::env::consts::ARCH).into());
+        w.on_open_url(|url| {
+            if let Err(e) = open::that_detached(url.as_str()) {
+                log::error!("cannot open {url}: {e}");
+            }
+        });
+        w.on_open_data_folder({
+            let folder = self.data_folder.clone();
+            move || {
+                if let Err(e) = open::that_detached(&folder) {
+                    log::error!("cannot open {}: {e}", folder.display());
+                }
+            }
+        });
+        w.on_check_now({
+            let updates = self.updates.clone();
+            move || updates.check_now()
+        });
+        w.on_update_install({
+            let updates = self.updates.clone();
+            move || updates.install()
+        });
+        w.on_update_download({
+            let updates = self.updates.clone();
+            move || updates.download()
+        });
+        w.on_update_notes({
+            let updates = self.updates.clone();
+            move || updates.notes()
+        });
         w.set_reminder_units(strings(ALARM_UNITS.iter().map(|(l, _)| l.to_string())));
         w.set_reminder_kinds(strings(ALARM_KINDS.iter().map(|l| l.to_string())));
         w.on_reminder_changed({
@@ -198,10 +293,6 @@ impl Preferences {
                 let on = w.get_check_updates();
                 this.change(|s| s.check_updates = on);
             }
-        });
-        w.on_account({
-            let this = self.clone();
-            move || (this.on_account)()
         });
         w.on_done({
             let weak = w.as_weak();

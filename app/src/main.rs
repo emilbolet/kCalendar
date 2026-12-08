@@ -11,7 +11,7 @@ mod instance;
 mod minical;
 mod month;
 mod notify;
-mod preferences;
+mod settings_window;
 mod task_window;
 mod tasks;
 mod tray;
@@ -552,18 +552,8 @@ fn main() -> Result<()> {
         })
     };
     use_token();
-    let account = account::Account::new(secrets.clone(), api_base, use_token.clone());
-    ui.on_account({
-        let account = account.clone();
-        move || {
-            if let Err(e) = account.open() {
-                log::error!("cannot open the account window: {e:#}");
-            }
-        }
-    });
-    if engine.borrow().is_none() && !background {
-        ui.invoke_account();
-    }
+    let account =
+        account::Account::new(secrets.clone(), store.clone(), api_base, use_token.clone());
 
     // change what is shown, then redraw; the mini calendar follows the main view
     let navigate = |change: fn(&mut Nav, i32), arg: i32| {
@@ -1212,33 +1202,29 @@ fn main() -> Result<()> {
     // `tray` lives until main returns: dropping it removes the icon.
     let tray = Rc::new(tray::start(ui.as_weak(), tray_icon()));
     let can_keep_running = tray.is_some() || cfg!(all(unix, not(target_os = "macos")));
-    let prefs = preferences::Preferences::new(
-        settings.clone(),
-        settings_file,
+    let panel = settings_window::SettingsPanel::new(settings_window::Parts {
+        settings: settings.clone(),
+        file: settings_file,
         can_keep_running,
-        {
+        on_change: {
             let (engine, settings, tray) = (engine.clone(), settings.clone(), tray.clone());
+            let updates = updates.clone();
             Rc::new(move || {
                 if let Some(engine) = engine.borrow().as_ref() {
                     engine.set_interval(sync_interval(&settings.borrow()));
                 }
                 updates.refresh();
-                updates.check();
+                updates.check(false);
                 if let Some(tray) = tray.as_ref() {
                     tray.refresh();
                 }
             })
         },
-        {
-            let weak = ui.as_weak();
-            Rc::new(move || {
-                if let Some(ui) = weak.upgrade() {
-                    ui.invoke_account();
-                }
-            })
-        },
-        store.clone(),
-        {
+        account,
+        updates,
+        data_folder: paths.data.clone(),
+        store: store.clone(),
+        request_sync: {
             let engine = engine.clone();
             Rc::new(move || {
                 if let Some(engine) = engine.borrow().as_ref() {
@@ -1246,12 +1232,24 @@ fn main() -> Result<()> {
                 }
             })
         },
-    );
-    ui.on_preferences(move || {
-        if let Err(e) = prefs.open() {
-            log::error!("cannot open the preferences: {e:#}");
+    });
+    ui.on_settings({
+        let panel = panel.clone();
+        move || {
+            if let Err(e) = panel.open(None) {
+                log::error!("cannot open the settings: {e:#}");
+            }
         }
     });
+    ui.on_account(move || {
+        if let Err(e) = panel.open(Some(settings_window::Page::Account)) {
+            log::error!("cannot open the settings: {e:#}");
+        }
+    });
+    // not connected yet: straight to the Account page
+    if engine.borrow().is_none() && !background {
+        ui.invoke_account();
+    }
     ui.on_tray_command({
         let weak = ui.as_weak();
         move |cmd| {

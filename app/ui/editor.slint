@@ -73,7 +73,7 @@ export component ReminderLine inherits VerticalLayout {
             edited(t) => { root.changed(t, unit.current-index, kind.current-index); }
         }
         // the styles' combo boxes are wide by default: the line must fit the editor's 460 px (and
-        // the Preferences' column)
+        // Settings' column)
         unit := ComboBox {
             width: 136px;
             model: root.units;

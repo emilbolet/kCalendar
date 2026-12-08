@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased (0.11.0)
+
+- **Settings**: one window (Settings… in the status line, or Ctrl+,) with pages for General (sync,
+  keep running, start at login), Reminders (the default reminders), Account (who kCalendar is
+  connected as, the token), Updates and About. It replaces the Preferences and "Connect
+  Infomaniak" windows.
+- Updates: **Check now** asks GitHub at once, and the page says when it last looked, what it found
+  and how this copy is updated (installer, zip, AppImage, .deb through the system's updates,
+  macOS app). The automatic look runs every 6 hours instead of once a day, so a new version shows
+  up the same day.
+- About: version, links to the source code, the release notes and the issue tracker, and this
+  copy's data folder.
+
 ## 0.10.0 (2026-12-08)
 
 - A new look, closer to the kSuite web calendar: a **New event** button at the top of the sidebar

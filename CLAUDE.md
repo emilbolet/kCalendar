@@ -68,9 +68,9 @@ app/                kcalendar: the Slint UI
                     (a window's main action; `danger` red), CheckBox (replaces std's: import it from here)
   ui/details.slint  the event details card (texts and flags come from details.rs)
   ui/editor.slint   the editor window (a separate window, one at a time)
-  ui/account.slint  "Connect Infomaniak" window (token help, paste, check)
   ui/task.slint     the task window (title, calendar, due day, priority, done, notes; one at a time)
-  ui/preferences.slint  the Preferences window (saved at once by src/preferences.rs)
+  ui/settings.slint the Settings window: pages General, Reminders, Account, Updates, About (saved at
+                    once by src/settings_window.rs)
   ui/timegrid.slint day / work week / week grid;  ui/month.slint month grid;  ui/minical.slint mini calendar
   src/week.rs       week layout in hours/days (lanes, all-day rows), one box per occurrence, event_color()
                     (its own, else the calendar's: views and card), unit-tested
@@ -89,9 +89,11 @@ app/                kcalendar: the Slint UI
   src/drag.rs       what a drag does: moved() (days + minutes on the local wall clock), apply() (a series
                     moves as a whole), unit-tested; the views report the deltas, main.rs asks first when
                     the event repeats or has participants
-  src/account.rs    the account window: checks a token off the UI thread, saves or forgets it
-  src/preferences.rs  the Preferences window: every change saved at once, then applied (engine, tray); the
-                    default reminders (editor's ReminderLine + AlarmField) go to the store, then kSuite
+  src/settings_window.rs  the Settings window (SettingsPanel, open(Page)): every change saved at once, then
+                    applied (engine, tray); the default reminders (editor's ReminderLine + AlarmField) go to
+                    the store, then kSuite; the Updates page shows update::Updates::status()
+  src/account.rs    Settings → Account: who (the synced profile), checks a token off the UI thread, saves or
+                    forgets it
   src/tray.rs       tray icon (Linux: ksni StatusNotifierItem; Windows: tray-icon, its events read by a
                     timer on the UI thread): Open, New event, Sync now, Start at login, Quit
   src/instance.rs   one instance per data folder (interprocess local socket); a second start shows the first;
@@ -99,8 +101,8 @@ app/                kcalendar: the Slint UI
   src/autostart.rs  start at login with --background (.desktop / LaunchAgent / Run key via reg.exe)
   src/notify.rs     reminder notifications (notify-rust); Linux: Join kMeet / click opens the day; Windows: our
                     own AppUserModelID registered in HKCU (else toasts read "Windows PowerShell"); new version
-  src/update.rs     the "new version" notice in the status line: hourly timer, asks GitHub once a day on a
-                    thread, answer kept in the store's meta (shown at once next start), dismiss per version;
+  src/update.rs     the "new version" notice in the status line: hourly timer, asks GitHub every 6 h
+                    (CHECK_EVERY) or at once (Settings → Updates → Check now, check_now()) on a thread, answer kept in the store's meta (shown at once next start), dismiss per version;
                     Update now (selfupdate on a thread, then the new one with --after-update, then quit)
   src/main.rs       wiring: Store + SyncEngine (started / switched / stopped by the token) + AppWindow callbacks
 packaging/linux/  kcalendar.desktop (named like the window class, so docks match it), appimage.sh, kcalendar.png
@@ -129,7 +131,7 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
   functionality kSuite doesn't support (no local-only subtasks, tags, notes, ...): when the API has
   no place for it, leave it out and note that in docs/infomaniak-api.md. Only device settings
   (window, view, sync interval, start at login, notifications on/off) may be local.
-- **Local first.** The UI reads and writes only `Store`. It never calls the API (the account window's
+- **Local first.** The UI reads and writes only `Store`. It never calls the API (Settings → Account's
   token check is the one exception, on its own thread). The update check asks GitHub, not Infomaniak,
   on its own thread, only while its preference is on. A change = `store.save_local(...)` + `engine.request()`.
 - **Store::revision** goes up on every write; cache view data on it.
@@ -228,7 +230,7 @@ packages are built on Ubuntu 22.04 (glibc 2.35): don't move them to a newer runn
   (kcalendar.desktop, org.kcalendar.KCalendar, KCalendar, org.kcalendar.Token): never touch the
   Python app's (calendula.desktop, org.calendula.*).
 - Secrets: never print, log or commit the token. zbus logs raw D-Bus bytes at info: keep it at `warn`.
-- `make run-mock` sets KCALENDAR_TOKEN; to try the account window run without it (the mock token is
+- `make run-mock` sets KCALENDAR_TOKEN; to try Settings → Account run without it (the mock token is
   `test-token`). Testing against the mock never writes to the real keyring entry.
 - `make test` / `make lint` do not rebuild `target/debug/kcalendar`: `cargo build -p kcalendar` before
   starting that binary by hand, or you are looking at the old one.

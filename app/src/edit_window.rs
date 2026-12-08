@@ -262,7 +262,7 @@ fn date(d: &Day) -> NaiveDate {
         .unwrap_or_else(|| Local::now().date_naive())
 }
 
-/// Reminder lines for Slint (the editor's and the Preferences' default reminders).
+/// Reminder lines for Slint (the editor's and Settings' default reminders).
 pub fn reminder_rows(fields: &[AlarmField]) -> ModelRc<ReminderRow> {
     let rows: Vec<ReminderRow> = fields
         .iter()

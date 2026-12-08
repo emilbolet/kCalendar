@@ -1,9 +1,10 @@
 //! The "new version" notice in the status line, and a notification once per version.
 //!
 //! While the preference is on, a check runs 30 s after the start and then every hour; it asks
-//! GitHub only when a day has passed since the last answer (`update::due`). The answer is kept in
-//! the store, so the notice shows at once at the next start, also offline. The check runs on a
-//! thread of its own and hops back with `invoke_update_refresh`.
+//! GitHub only when `update::CHECK_EVERY` has passed since the last answer (`update::due`), or at
+//! once from Settings' "Check now" (`check_now`). The answer is kept in the store, so the notice
+//! shows at once at the next start, also offline. The check runs on a thread of its own and hops
+//! back with `invoke_update_refresh`; `on_change` listeners (the Settings window) hear of it then.
 //!
 //! "Update now" (when this installation can update itself and a release key is built in, see
 //! `selfupdate`): download, verify and install on a thread, then start the new version with
@@ -13,8 +14,10 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use chrono::{DateTime, Local};
 
 use kcalendar_core::selfupdate::{self, Plan};
 use kcalendar_core::settings::Settings;
@@ -30,7 +33,27 @@ pub struct Updates {
     store: Arc<Store>,
     settings: Rc<RefCell<Settings>>,
     ui: slint::Weak<AppWindow>,
+    /// A check is running.
     busy: Arc<AtomicBool>,
+    /// The last check failed (offline, GitHub's answer): its words, until one succeeds.
+    error: Arc<Mutex<Option<String>>>,
+    listeners: Listeners,
+}
+
+/// Who hears of a change (`Updates::on_change`).
+type Listeners = Rc<RefCell<Vec<Box<dyn Fn()>>>>;
+
+/// What the Settings window's Updates page shows.
+pub struct Status {
+    pub available: Option<Available>,
+    pub can_install: bool,
+    pub checking: bool,
+    /// "Update now" is downloading / installing.
+    pub installing: bool,
+    /// The last check's or install's error.
+    pub error: Option<String>,
+    pub checked_at: Option<i64>,
+    pub install: update::Install,
 }
 
 impl Updates {
@@ -45,6 +68,8 @@ impl Updates {
             settings,
             ui: ui.as_weak(),
             busy: Arc::new(AtomicBool::new(false)),
+            error: Arc::new(Mutex::new(None)),
+            listeners: Rc::new(RefCell::new(Vec::new())),
         };
         ui.on_update_refresh({
             let this = this.clone();
@@ -52,11 +77,11 @@ impl Updates {
         });
         ui.on_update_download({
             let this = this.clone();
-            move || this.open(|a| &a.download)
+            move || this.download()
         });
         ui.on_update_notes({
             let this = this.clone();
-            move || this.open(|a| &a.page)
+            move || this.notes()
         });
         ui.on_update_install({
             let this = this.clone();
@@ -75,12 +100,12 @@ impl Updates {
 
         slint::Timer::single_shot(Duration::from_secs(30), {
             let this = this.clone();
-            move || this.check()
+            move || this.check(false)
         });
         let timer = slint::Timer::default();
         timer.start(slint::TimerMode::Repeated, Duration::from_secs(3600), {
             let this = this.clone();
-            move || this.check()
+            move || this.check(false)
         });
         (this, timer)
     }
@@ -118,6 +143,49 @@ impl Updates {
             .unwrap_or_default();
         ui.set_update_version(version.into());
         ui.set_update_can_install(self.plan().is_some());
+        for f in self.listeners.borrow().iter() {
+            f();
+        }
+    }
+
+    /// `f` runs after every change of what `status` gives (on the UI thread).
+    pub fn on_change(&self, f: impl Fn() + 'static) {
+        self.listeners.borrow_mut().push(Box::new(f));
+    }
+
+    pub fn status(&self) -> Status {
+        let ui = self.ui.upgrade();
+        let install_error = ui
+            .as_ref()
+            .map(|u| u.get_update_error().to_string())
+            .filter(|e| !e.is_empty());
+        Status {
+            available: self.available(),
+            can_install: self.plan().is_some(),
+            checking: self.busy.load(Ordering::SeqCst),
+            installing: ui.as_ref().is_some_and(|u| u.get_update_busy()),
+            error: install_error.or_else(|| self.error.lock().ok().and_then(|e| e.clone())),
+            checked_at: self
+                .store
+                .meta(update::META_CHECKED_AT)
+                .ok()
+                .flatten()
+                .and_then(|s| s.parse().ok()),
+            install: install(),
+        }
+    }
+
+    /// "Check now": asks GitHub whether a check is due or not (the preference aside).
+    pub fn check_now(&self) {
+        self.check(true);
+    }
+
+    pub fn download(&self) {
+        self.open(|a| &a.download);
+    }
+
+    pub fn notes(&self) {
+        self.open(|a| &a.page);
     }
 
     /// What "Update now" would do, when this copy can update itself.
@@ -132,7 +200,7 @@ impl Updates {
     }
 
     /// Downloads, verifies and installs on a thread; then restarts, or shows what went wrong.
-    fn install(&self) {
+    pub fn install(&self) {
         let (Some(plan), Some(pk), Some(ui)) =
             (self.plan(), selfupdate::public_key(), self.ui.upgrade())
         else {
@@ -143,23 +211,28 @@ impl Updates {
         }
         ui.set_update_busy(true);
         ui.set_update_error("".into());
+        self.refresh();
         let weak = self.ui.clone();
         let spawned = std::thread::Builder::new()
             .name("update-install".into())
             .spawn(move || {
                 let result = selfupdate::run(&plan, &pk).map_err(|e| format!("{e:#}"));
-                let _ = weak.upgrade_in_event_loop(move |ui| match result {
-                    Ok(()) => restart(&ui, &plan),
-                    Err(e) => {
-                        log::error!("update to {} failed: {e}", plan.version);
-                        ui.set_update_busy(false);
-                        ui.set_update_error(format!("Update failed: {e}").into());
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    match result {
+                        Ok(()) => restart(&ui, &plan),
+                        Err(e) => {
+                            log::error!("update to {} failed: {e}", plan.version);
+                            ui.set_update_busy(false);
+                            ui.set_update_error(format!("Update failed: {e}").into());
+                        }
                     }
+                    ui.invoke_update_refresh();
                 });
             });
         if let Err(e) = spawned {
             ui.set_update_busy(false);
             ui.set_update_error(format!("Update failed: {e}").into());
+            self.refresh();
         }
     }
 
@@ -171,9 +244,10 @@ impl Updates {
         }
     }
 
-    /// Asks GitHub when the preference is on and a day has passed; off the UI thread.
-    pub fn check(&self) {
-        if !self.settings.borrow().check_updates {
+    /// Asks GitHub when the preference is on and a check is due, or at once with `force`; off the
+    /// UI thread.
+    pub fn check(&self, force: bool) {
+        if !force && !self.settings.borrow().check_updates {
             return;
         }
         let now = chrono::Utc::now().timestamp();
@@ -183,10 +257,16 @@ impl Updates {
             .ok()
             .flatten()
             .and_then(|s| s.parse().ok());
-        if !update::due(last, now) || self.busy.swap(true, Ordering::SeqCst) {
+        if !(force || update::due(last, now)) || self.busy.swap(true, Ordering::SeqCst) {
             return;
         }
-        let (store, busy, ui) = (self.store.clone(), self.busy.clone(), self.ui.clone());
+        self.refresh();
+        let (store, busy, ui, error) = (
+            self.store.clone(),
+            self.busy.clone(),
+            self.ui.clone(),
+            self.error.clone(),
+        );
         let spawned = std::thread::Builder::new()
             .name("update-check".into())
             .spawn(move || {
@@ -205,9 +285,21 @@ impl Updates {
                             .unwrap_or_default();
                         let _ = store.set_meta(update::META_AVAILABLE, &json);
                         let _ = store.set_meta(update::META_CHECKED_AT, &now.to_string());
+                        if let Ok(mut e) = error.lock() {
+                            *e = None;
+                        }
                     }
                     // offline: tried again within the hour
-                    Err(e) => log::warn!("update check: {e:#}"),
+                    Err(e) => {
+                        log::warn!("update check: {e:#}");
+                        if let Ok(mut slot) = error.lock() {
+                            // the details are in the log
+                            *slot = Some(
+                                "Could not ask GitHub for the latest version. Are you online?"
+                                    .into(),
+                            );
+                        }
+                    }
                 }
                 busy.store(false, Ordering::SeqCst);
                 let _ = ui.upgrade_in_event_loop(|ui| ui.invoke_update_refresh());
@@ -216,6 +308,65 @@ impl Updates {
             self.busy.store(false, Ordering::SeqCst);
             log::warn!("cannot start the update check: {e}");
         }
+    }
+}
+
+/// The Updates page's line: (words, an error?). `latest`: this version, when no newer one is known.
+pub fn status_words(st: &Status, version: &str) -> (String, bool) {
+    if let Some(e) = &st.error {
+        return (e.clone(), true);
+    }
+    if st.installing {
+        if let Some(a) = &st.available {
+            return (format!("Updating to kCalendar {}…", a.version), false);
+        }
+    }
+    match (&st.available, st.checked_at) {
+        (Some(a), _) if st.can_install => (format!("kCalendar {} is available.", a.version), false),
+        (Some(a), _) if st.install == update::Install::Deb => (
+            format!(
+                "kCalendar {} is available: it comes with your system's software updates.",
+                a.version
+            ),
+            false,
+        ),
+        (Some(a), _) => (
+            format!(
+                "kCalendar {} is available: download it to update.",
+                a.version
+            ),
+            false,
+        ),
+        (None, Some(_)) => (format!("kCalendar {version} is the latest version."), false),
+        (None, None) => (String::new(), false),
+    }
+}
+
+/// "Last checked today at 09:12" / "yesterday at" / "on 6 Dec 2026 at", in local time.
+pub fn checked_words(checked_at: Option<i64>, now: DateTime<Local>) -> String {
+    let Some(t) = checked_at.and_then(|t| DateTime::from_timestamp(t, 0)) else {
+        return String::new();
+    };
+    let t = t.with_timezone(&Local);
+    let days = (now.date_naive() - t.date_naive()).num_days();
+    let day = match days {
+        0 => "today".to_string(),
+        1 => "yesterday".to_string(),
+        _ => format!("on {}", t.format("%-d %b %Y")),
+    };
+    format!("Last checked {day} at {}", t.format("%H:%M"))
+}
+
+/// How a copy installed this way gets new versions, in words.
+pub fn how_words(install: update::Install) -> &'static str {
+    use update::Install::*;
+    match install {
+        WindowsSetup => "Installed with the Windows installer: Update now downloads the new installer and runs it.",
+        WindowsZip => "Unpacked from the Windows zip: Update now replaces kcalendar.exe in its folder.",
+        AppImage => "Running as an AppImage: Update now replaces the AppImage file.",
+        Deb => "Installed from the .deb: new versions come with your system's software updates (kCalendar's APT repository).",
+        MacApp => "Installed as a macOS app: Update now replaces kCalendar.app.",
+        Other => "Built from source or started from an unknown place: new versions are on the release page.",
     }
 }
 
@@ -255,5 +406,76 @@ fn restart(ui: &AppWindow, plan: &Plan) {
                 .into(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn status(available: Option<&str>, checked: Option<i64>) -> Status {
+        Status {
+            available: available.map(|v| Available {
+                version: v.into(),
+                download: "https://example.org/d".into(),
+                page: "https://example.org/p".into(),
+                assets: Vec::new(),
+            }),
+            can_install: false,
+            checking: false,
+            installing: false,
+            error: None,
+            checked_at: checked,
+            install: update::Install::WindowsSetup,
+        }
+    }
+
+    #[test]
+    fn words_for_the_updates_page() {
+        assert_eq!(
+            status_words(&status(None, None), "0.10.0"),
+            (String::new(), false)
+        );
+        assert_eq!(
+            status_words(&status(None, Some(1)), "0.10.0").0,
+            "kCalendar 0.10.0 is the latest version."
+        );
+        let mut st = status(Some("0.11.0"), Some(1));
+        st.can_install = true;
+        assert_eq!(
+            status_words(&st, "0.10.0").0,
+            "kCalendar 0.11.0 is available."
+        );
+        st.can_install = false;
+        assert!(status_words(&st, "0.10.0").0.contains("download it"));
+        st.install = update::Install::Deb;
+        assert!(status_words(&st, "0.10.0").0.contains("software updates"));
+        st.error = Some("offline".into());
+        assert_eq!(status_words(&st, "0.10.0"), ("offline".into(), true));
+    }
+
+    #[test]
+    fn when_it_was_checked() {
+        let now = Local.with_ymd_and_hms(2026, 12, 8, 15, 0, 0).unwrap();
+        let at = |d, h, m| {
+            Local
+                .with_ymd_and_hms(2026, 12, d, h, m, 0)
+                .unwrap()
+                .timestamp()
+        };
+        assert_eq!(checked_words(None, now), "");
+        assert_eq!(
+            checked_words(Some(at(8, 9, 5)), now),
+            "Last checked today at 09:05"
+        );
+        assert_eq!(
+            checked_words(Some(at(7, 23, 0)), now),
+            "Last checked yesterday at 23:00"
+        );
+        assert_eq!(
+            checked_words(Some(at(5, 8, 0)), now),
+            "Last checked on 5 Dec 2026 at 08:00"
+        );
     }
 }

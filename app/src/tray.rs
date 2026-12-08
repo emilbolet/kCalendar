@@ -32,7 +32,7 @@ pub struct Tray {
 }
 
 impl Tray {
-    /// Start at login was switched elsewhere (Preferences): show it in the menu.
+    /// Start at login was switched elsewhere (Settings): show it in the menu.
     pub fn refresh(&self) {
         #[cfg(all(unix, not(target_os = "macos")))]
         self.handle
@@ -217,7 +217,7 @@ mod windows {
             })
         }
 
-        /// Start at login was switched elsewhere (Preferences): show it in the menu.
+        /// Start at login was switched elsewhere (Settings): show it in the menu.
         pub fn refresh(&self) {
             self.autostart.set_checked(crate::autostart::is_enabled());
         }

@@ -1,0 +1,484 @@
+// Settings: one window with a list of pages on the left.
+//   General    sync interval, keep running when closed, start at login (this computer only)
+//   Reminders  the account's default reminders (saved in kSuite)
+//   Account    the Infomaniak connection: who, the token (paste, check, forget)
+//   Updates    new versions: the preference, Check now, Update now / Download
+//   About      version, unofficial client, licence, links
+// Rust (app/src/settings_window.rs, account.rs, update.rs) saves every change at once: there is no
+// OK button to forget.
+
+import { Button, LineEdit, Palette, ScrollView, SpinBox } from "std-widgets.slint";
+import { Theme, AccentButton, CheckBox } from "theme.slint";
+import { ReminderLine, ReminderRow } from "editor.slint";
+
+component Heading inherits Text {
+    color: Palette.foreground;
+    font-size: 18px;
+    font-weight: 600;
+}
+
+component Para inherits Text {
+    color: Palette.foreground;
+    font-size: 13px;
+    wrap: word-wrap;
+}
+
+component Hint inherits Text {
+    color: Palette.foreground;
+    opacity: 0.65;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+component ErrorText inherits Text {
+    color: Theme.dark ? #ff7b72 : #c01c28;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+// A text that opens something when clicked.
+component Link inherits Text {
+    callback clicked();
+    color: Theme.accent-text;
+    font-size: 13px;
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A group of settings on a page: a small title, then its lines.
+component Group inherits VerticalLayout {
+    in property <string> title;
+    spacing: 8px;
+    Text {
+        text: root.title;
+        color: Palette.foreground;
+        opacity: 0.7;
+        font-size: 12px;
+        font-weight: 700;
+    }
+    @children
+}
+
+component NavItem inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+    height: 34px;
+    border-radius: 6px;
+    background: root.active ? Theme.accent.transparentize(0.85) : touch.has-hover ? Theme.hover : transparent;
+    // the chosen page: a short bar in the accent on the left
+    if root.active: Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: 16px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+    Text {
+        x: 14px;
+        text: root.text;
+        color: root.active ? Theme.accent-text : Palette.foreground;
+        font-size: 13px;
+        font-weight: root.active ? 600 : 400;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SettingsWindow inherits Window {
+    title: "Settings – kCalendar";
+    icon: @image-url("kcalendar.svg");
+    preferred-width: 760px;
+    preferred-height: 560px;
+    min-width: 620px;
+    min-height: 460px;
+
+    // 0 General, 1 Reminders, 2 Account, 3 Updates, 4 About
+    in-out property <int> page;
+
+    // -- General --------------------------------------------------------------------------
+    in-out property <int> sync-minutes: 5;
+    in-out property <bool> keep-running;
+    // false where kCalendar could not be found again with its window closed (no tray icon)
+    in property <bool> can-keep-running: true;
+    in-out property <bool> start-at-login;
+    // an error from switching start at login
+    in property <string> error;
+    callback sync-minutes-changed();
+    callback keep-running-changed();
+    callback start-at-login-changed();
+
+    // -- Reminders ------------------------------------------------------------------------
+    // the account's default reminders (Rust: editor::AlarmField, saved as they change)
+    in property <[ReminderRow]> reminders;
+    in property <[string]> reminder-units;
+    in property <[string]> reminder-kinds;
+    in property <bool> can-add-reminder;
+    // a line that is not a number: not saved until it is
+    in property <string> reminder-error;
+    callback reminder-changed(int, string, int, int);
+    callback reminder-added();
+    callback reminder-removed(int);
+
+    // -- Account --------------------------------------------------------------------------
+    // "Connected as …" / "Not connected", from what the last sync read
+    in property <string> account-who;
+    in property <bool> connected;
+    in property <string> scopes;
+    // where a saved token is kept, in words
+    in property <string> place;
+    // a token is saved already / the token comes from KCALENDAR_TOKEN
+    in property <bool> has-saved;
+    in property <bool> from-env;
+    in-out property <string> token;
+    // 0 nothing yet, 1 checking, 2 connected, 3 error
+    in property <int> state;
+    in property <string> message;
+    callback connect();
+    callback forget();
+    // from Rust, when the check is done: on the UI thread
+    callback checked(bool, string);
+
+    // -- Updates --------------------------------------------------------------------------
+    in property <string> version;
+    in-out property <bool> check-updates;
+    // "kCalendar 0.10.0 is the latest version." / "kCalendar 0.11.0 is available." / an error
+    in property <string> update-status;
+    in property <bool> update-status-is-error;
+    // "Last checked today at 09:12", "" before the first answer
+    in property <string> update-checked;
+    // a newer version is known (its links work), this copy can install it, it is busy
+    in property <bool> update-available;
+    in property <bool> update-can-install;
+    in property <bool> update-busy;
+    in property <bool> update-checking;
+    // how this copy is updated: "Installed with the Windows installer: …"
+    in property <string> update-how;
+    callback check-updates-changed();
+    callback check-now();
+    callback update-install();
+    callback update-download();
+    callback update-notes();
+
+    // -- About ----------------------------------------------------------------------------
+    in property <string> data-folder;
+    // from Cargo.toml
+    in property <string> authors;
+    in property <string> system;
+
+    callback open-url(string);
+    callback open-data-folder();
+    callback done();
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.done();
+                return accept;
+            }
+            reject
+        }
+
+    HorizontalLayout {
+        // -- the pages ----------------------------------------------------------------------
+        Rectangle {
+            width: 180px;
+            background: Theme.surface;
+            VerticalLayout {
+                padding: 10px;
+                padding-top: 16px;
+                spacing: 2px;
+                alignment: start;
+                NavItem { text: "General"; active: root.page == 0; clicked => { root.page = 0; } }
+                NavItem { text: "Reminders"; active: root.page == 1; clicked => { root.page = 1; } }
+                NavItem { text: "Account"; active: root.page == 2; clicked => { root.page = 2; } }
+                NavItem { text: "Updates"; active: root.page == 3; clicked => { root.page = 3; } }
+                NavItem { text: "About"; active: root.page == 4; clicked => { root.page = 4; } }
+            }
+        }
+        Rectangle { width: 1px; background: Palette.foreground.transparentize(0.88); }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding: 24px;
+                    padding-right: 28px;
+                    spacing: 18px;
+                    alignment: start;
+
+                    // -- General ------------------------------------------------------------
+                    if root.page == 0: VerticalLayout {
+                        spacing: 18px;
+                        Heading { text: "General"; }
+                        Group {
+                            title: "SYNC";
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Para { text: "Sync every"; vertical-alignment: center; wrap: no-wrap; }
+                                SpinBox {
+                                    width: 120px;
+                                    minimum: 1;
+                                    maximum: 60;
+                                    value <=> root.sync-minutes;
+                                    edited => { root.sync-minutes-changed(); }
+                                }
+                                Para { text: "minutes"; vertical-alignment: center; wrap: no-wrap; }
+                            }
+                            Hint { text: "Changes are sent at once, and kCalendar syncs again soon after the network returns."; }
+                        }
+                        Group {
+                            title: "THIS COMPUTER";
+                            CheckBox {
+                                text: "Keep running when closed, for reminders";
+                                checked <=> root.keep-running;
+                                enabled: root.can-keep-running;
+                                toggled => { root.keep-running-changed(); }
+                            }
+                            if !root.can-keep-running: Hint {
+                                text: "Not on this system yet: kCalendar has no tray icon here to bring it back.";
+                            }
+                            CheckBox {
+                                text: "Start at login, hidden";
+                                checked <=> root.start-at-login;
+                                toggled => { root.start-at-login-changed(); }
+                            }
+                            if root.error != "": ErrorText { text: root.error; }
+                        }
+                        Hint { text: "The settings on this page stay on this computer. Your events, tasks and default reminders are kept in kSuite."; }
+                    }
+
+                    // -- Reminders ----------------------------------------------------------
+                    if root.page == 1: VerticalLayout {
+                        spacing: 18px;
+                        Heading { text: "Reminders"; }
+                        Group {
+                            title: "DEFAULT REMINDERS FOR NEW EVENTS";
+                            for r[i] in root.reminders: ReminderLine {
+                                line: r;
+                                units: root.reminder-units;
+                                kinds: root.reminder-kinds;
+                                changed(n, u, k) => { root.reminder-changed(i, n, u, k); }
+                                remove => { root.reminder-removed(i); }
+                            }
+                            if root.reminders.length == 0: Para { text: "None: new events start without a reminder."; opacity: 0.7; }
+                            if root.can-add-reminder: HorizontalLayout {
+                                alignment: start;
+                                Button {
+                                    text: root.reminders.length == 0 ? "Add a reminder" : "Add another";
+                                    clicked => { root.reminder-added(); }
+                                }
+                            }
+                            if root.reminder-error != "": ErrorText { text: root.reminder-error; }
+                            Hint {
+                                text: "New events start with these, here and on your other devices (they are saved in your kSuite calendar settings). Each event keeps its own: change those in the event.";
+                            }
+                        }
+                    }
+
+                    // -- Account ------------------------------------------------------------
+                    if root.page == 2: VerticalLayout {
+                        spacing: 18px;
+                        Heading { text: "Account"; }
+                        Group {
+                            title: "INFOMANIAK";
+                            HorizontalLayout {
+                                spacing: 10px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 10px;
+                                        height: 10px;
+                                        border-radius: 5px;
+                                        background: root.connected ? #2ea44f : Palette.foreground.transparentize(0.6);
+                                    }
+                                }
+                                Para { text: root.account-who; font-weight: 600; horizontal-stretch: 1; }
+                            }
+                            if root.from-env: Hint {
+                                text: "KCALENDAR_TOKEN is set, so kCalendar uses that token while it is set. A token saved here is used when it is not.";
+                            }
+                            if root.has-saved: HorizontalLayout {
+                                alignment: start;
+                                Button {
+                                    text: "Forget the saved token";
+                                    clicked => { root.forget(); }
+                                }
+                            }
+                        }
+                        Group {
+                            title: root.has-saved ? "REPLACE THE TOKEN" : "CONNECT";
+                            Para {
+                                text: "kCalendar talks to your kSuite calendar through the Infomaniak API. It needs a personal API token, which you create once:";
+                            }
+                            VerticalLayout {
+                                padding-left: 8px;
+                                spacing: 6px;
+                                Para { text: "1.  Open the Infomaniak Manager and go to the API tokens page (Developer section)."; }
+                                Para { text: "2.  Create a token with these scopes:  " + root.scopes; }
+                                Para { text: "3.  Confirm with your password, copy the token and paste it below."; }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Button {
+                                    text: "Open Infomaniak Manager";
+                                    clicked => { root.open-url("https://manager.infomaniak.com"); }
+                                }
+                                Button {
+                                    text: "Infomaniak's guide to tokens";
+                                    clicked => { root.open-url("https://faq.infomaniak.com/2582"); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                // the password field has its own eye button to show the text
+                                field := LineEdit {
+                                    horizontal-stretch: 1;
+                                    text <=> root.token;
+                                    input-type: InputType.password;
+                                    placeholder-text: root.has-saved ? "Paste a new token to replace the saved one" : "Paste your API token here";
+                                    accepted => { root.connect(); }
+                                }
+                                AccentButton {
+                                    text: root.state == 1 ? "Checking…" : "Connect";
+                                    enabled: root.state != 1;
+                                    clicked => { root.connect(); }
+                                }
+                            }
+                            if root.message != "" && root.state == 3: ErrorText { text: root.message; font-size: 13px; }
+                            if root.message != "" && root.state != 3: Para {
+                                text: root.message;
+                                opacity: root.state == 1 ? 0.7 : 1;
+                            }
+                            Hint { text: "The token is kept in " + root.place + ". kCalendar is an unofficial client, not made by Infomaniak."; }
+                        }
+                    }
+
+                    // -- Updates ------------------------------------------------------------
+                    if root.page == 3: VerticalLayout {
+                        spacing: 18px;
+                        Heading { text: "Updates"; }
+                        Group {
+                            title: "THIS VERSION";
+                            Para { text: "kCalendar " + root.version; font-weight: 600; }
+                            Hint { text: root.update-how; }
+                        }
+                        Group {
+                            title: "NEW VERSIONS";
+                            CheckBox {
+                                text: "Look for new versions automatically";
+                                checked <=> root.check-updates;
+                                toggled => { root.check-updates-changed(); }
+                            }
+                            Hint { text: "Every few hours kCalendar asks GitHub, where it is published, for the latest version. Nothing is installed without you."; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+                                Button {
+                                    text: root.update-checking ? "Checking…" : "Check now";
+                                    enabled: !root.update-checking && !root.update-busy;
+                                    clicked => { root.check-now(); }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    if root.update-checked != "": Hint { text: root.update-checked; wrap: no-wrap; }
+                                }
+                            }
+                            if root.update-status != "" && root.update-status-is-error: ErrorText { text: root.update-status; font-size: 13px; }
+                            if root.update-status != "" && !root.update-status-is-error: Para {
+                                text: root.update-status;
+                                font-weight: root.update-available ? 600 : 400;
+                            }
+                            if root.update-available: HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                if root.update-can-install: AccentButton {
+                                    text: root.update-busy ? "Updating…" : "Update now";
+                                    enabled: !root.update-busy;
+                                    clicked => { root.update-install(); }
+                                }
+                                Button {
+                                    text: "Download";
+                                    enabled: !root.update-busy;
+                                    clicked => { root.update-download(); }
+                                }
+                                Button {
+                                    text: "What’s new";
+                                    clicked => { root.update-notes(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // -- About --------------------------------------------------------------
+                    if root.page == 4: VerticalLayout {
+                        spacing: 18px;
+                        HorizontalLayout {
+                            spacing: 16px;
+                            Image {
+                                source: @image-url("kcalendar.svg");
+                                width: 64px;
+                                height: 64px;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 4px;
+                                Heading { text: "kCalendar"; font-size: 22px; }
+                                Para { text: "Version " + root.version; opacity: 0.75; }
+                            }
+                        }
+                        Para {
+                            text: "A desktop calendar for Infomaniak kSuite: your events, tasks and reminders, synced both ways, also offline, with kMeet video meetings.";
+                        }
+                        Para {
+                            text: "kCalendar is an unofficial client. It is not made, endorsed or supported by Infomaniak.";
+                            opacity: 0.75;
+                        }
+                        Group {
+                            title: "LINKS";
+                            Link { text: "Source code on GitHub"; clicked => { root.open-url("https://github.com/emilbolet/kCalendar"); } }
+                            Link { text: "What’s new in each version"; clicked => { root.open-url("https://github.com/emilbolet/kCalendar/releases"); } }
+                            Link { text: "Report a problem or ask for a feature"; clicked => { root.open-url("https://github.com/emilbolet/kCalendar/issues"); } }
+                        }
+                        Group {
+                            title: "THIS COPY";
+                            Hint { text: root.system; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Hint { text: "Data folder: " + root.data-folder; horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                Button {
+                                    text: "Open the data folder";
+                                    clicked => { root.open-data-folder(); }
+                                }
+                            }
+                        }
+                        Hint { text: "Free software under the MIT licence. Copyright © " + root.authors + "."; }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Palette.foreground.transparentize(0.88); }
+            HorizontalLayout {
+                padding: 12px;
+                alignment: end;
+                AccentButton {
+                    text: "Close";
+                    clicked => { root.done(); }
+                }
+            }
+        }
+    }
+    }
+}

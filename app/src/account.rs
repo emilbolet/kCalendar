@@ -1,19 +1,19 @@
-//! The "Connect Infomaniak" window: checks a pasted token against the API (off the UI thread), saves
-//! it, and tells main.rs that the token changed. One window, kept and reused.
+//! Settings → Account: who kCalendar is connected as, and the token: a pasted one is checked against
+//! the API (off the UI thread) and saved, or the saved one forgotten; then main.rs hears that the
+//! token changed (`on_change`).
 
-use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
-use anyhow::Result;
 use kcalendar_core::api::{check_account, InfomaniakApi, TOKEN_SCOPES};
+use kcalendar_core::model::Profile;
 use kcalendar_core::secrets::{Saved, Secrets};
+use kcalendar_core::store::Store;
 use slint::ComponentHandle;
 
-use crate::AccountWindow;
+use crate::SettingsWindow;
 
-/// 0 nothing yet, 1 checking, 2 connected, 3 error (as `state` in account.slint).
+/// 0 nothing yet, 1 checking, 2 connected, 3 error (as `state` in settings.slint).
 const IDLE: i32 = 0;
 const CHECKING: i32 = 1;
 const CONNECTED: i32 = 2;
@@ -22,67 +22,75 @@ const FAILED: i32 = 3;
 #[derive(Clone)]
 pub struct Account {
     secrets: Arc<Secrets>,
+    store: Arc<Store>,
     api_base: String,
-    window: Rc<RefCell<Option<AccountWindow>>>,
     /// The saved token changed (connected or forgotten): read `secrets.token()` again.
     on_change: Rc<dyn Fn()>,
 }
 
+/// The line at the top of the page: who, from the profile the last sync read.
+pub fn who_words(has_token: bool, profile: Option<&Profile>) -> String {
+    if !has_token {
+        return "Not connected".into();
+    }
+    match profile {
+        Some(p) if !p.name.is_empty() && !p.email.is_empty() && p.name != p.email => {
+            format!("Connected as {} ({})", p.name, p.email)
+        }
+        Some(p) if !p.email.is_empty() => format!("Connected as {}", p.email),
+        Some(p) if !p.name.is_empty() => format!("Connected as {}", p.name),
+        _ => "Connected".into(),
+    }
+}
+
 impl Account {
-    pub fn new(secrets: Arc<Secrets>, api_base: String, on_change: Rc<dyn Fn()>) -> Account {
+    pub fn new(
+        secrets: Arc<Secrets>,
+        store: Arc<Store>,
+        api_base: String,
+        on_change: Rc<dyn Fn()>,
+    ) -> Account {
         Account {
             secrets,
+            store,
             api_base,
-            window: Rc::new(RefCell::new(None)),
             on_change,
         }
     }
 
-    pub fn open(&self) -> Result<()> {
-        if self.window.borrow().is_none() {
-            *self.window.borrow_mut() = Some(self.build()?);
-        }
-        let slot = self.window.borrow();
-        let w = slot.as_ref().expect("just made");
+    /// Fills the page when the window opens (a check under way is left alone).
+    pub fn show(&self, w: &SettingsWindow) {
         if w.get_state() != CHECKING {
             w.set_state(IDLE);
             w.set_message("".into());
             w.set_token("".into());
         }
-        w.set_has_saved(self.secrets.saved().is_some());
-        w.show()?;
-        Ok(())
+        self.show_who(w);
     }
 
-    fn build(&self) -> Result<AccountWindow> {
-        let w = AccountWindow::new()?;
+    fn show_who(&self, w: &SettingsWindow) {
+        let has_token = self.secrets.token().is_some();
+        let profile = self.store.profile().ok().flatten();
+        w.set_connected(has_token);
+        w.set_account_who(who_words(has_token, profile.as_ref()).into());
+        w.set_has_saved(self.secrets.saved().is_some());
+    }
+
+    pub fn wire(&self, w: &SettingsWindow) {
         w.set_scopes(TOKEN_SCOPES.into());
         w.set_place(self.secrets.place().into());
         w.set_from_env(self.secrets.from_env());
 
-        w.on_open_url(|url| {
-            if let Err(e) = open::that_detached(url.as_str()) {
-                log::error!("cannot open {url}: {e}");
-            }
-        });
-        w.on_cancel({
-            let weak = w.as_weak();
-            move || {
-                if let Some(w) = weak.upgrade() {
-                    let _ = w.hide();
-                }
-            }
-        });
         w.on_forget({
             let (weak, this) = (w.as_weak(), self.clone());
             move || {
                 this.secrets.forget();
+                (this.on_change)();
                 if let Some(w) = weak.upgrade() {
-                    w.set_has_saved(false);
+                    this.show_who(&w);
                     w.set_state(IDLE);
                     w.set_message("The saved token is removed from this computer.".into());
                 }
-                (this.on_change)();
             }
         });
         w.on_connect({
@@ -130,18 +138,36 @@ impl Account {
                 }
                 w.set_state(CONNECTED);
                 w.set_token("".into());
-                w.set_has_saved(true);
                 (this.on_change)();
-                let weak = w.as_weak();
-                slint::Timer::single_shot(Duration::from_millis(1500), move || {
-                    if let Some(w) = weak.upgrade() {
-                        if w.get_state() == CONNECTED {
-                            let _ = w.hide();
-                        }
-                    }
-                });
+                this.show_who(&w);
             }
         });
-        Ok(w)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who() {
+        let p = |name: &str, email: &str| Profile {
+            name: name.into(),
+            email: email.into(),
+        };
+        assert_eq!(who_words(false, Some(&p("Ann", "a@x.ch"))), "Not connected");
+        assert_eq!(who_words(true, None), "Connected");
+        assert_eq!(
+            who_words(true, Some(&p("Ann", "a@x.ch"))),
+            "Connected as Ann (a@x.ch)"
+        );
+        assert_eq!(
+            who_words(true, Some(&p("", "a@x.ch"))),
+            "Connected as a@x.ch"
+        );
+        assert_eq!(
+            who_words(true, Some(&p("a@x.ch", "a@x.ch"))),
+            "Connected as a@x.ch"
+        );
     }
 }

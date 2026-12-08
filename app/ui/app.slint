@@ -7,12 +7,11 @@ import { EditorWindow, Day } from "editor.slint";
 import { TimeGrid, DayHeader, EventBox, AllDayBox } from "timegrid.slint";
 import { MonthView, MonthCell, MonthChip } from "month.slint";
 import { MiniCalendar, MiniDay } from "minical.slint";
-import { AccountWindow } from "account.slint";
 import { TaskWindow } from "task.slint";
-import { PreferencesWindow } from "preferences.slint";
+import { SettingsWindow } from "settings.slint";
 import { Theme, AccentButton, CheckBox, NewButton, SegmentedSwitch, IconButton, OutlineButton } from "theme.slint";
 
-export { Details, Person, EditorWindow, AccountWindow, PreferencesWindow, TaskWindow, Day, DayHeader, EventBox, AllDayBox, MonthCell, MonthChip, MiniDay }
+export { Details, Person, EditorWindow, SettingsWindow, TaskWindow, Day, DayHeader, EventBox, AllDayBox, MonthCell, MonthChip, MiniDay }
 
 // A calendar in the sidebar: shown or hidden.
 // One task in the sidebar list (Rust: app/src/tasks.rs).
@@ -60,8 +59,9 @@ export component AppWindow inherits Window {
     in property <string> status;
     // shown in a bar under the toolbar when kCalendar is not connected (or the token was refused)
     in property <string> banner;
+    // Settings, on its Account page / where it was last
     callback account();
-    callback preferences();
+    callback settings();
     // a newer kCalendar (app/src/update.rs): its version, "" when there is none to show
     in property <string> update-version;
     // this copy can replace itself ("Update now"), it is doing so, or that failed
@@ -211,7 +211,7 @@ export component AppWindow inherits Window {
                 if (event.text == "m" || event.text == "M") { root.new-meeting(); return accept; }
                 if (event.text == "t" || event.text == "T") { root.new-task(); return accept; }
                 if (event.text == "r" || event.text == "R") { root.sync-now(); return accept; }
-                if (event.text == ",") { root.preferences(); return accept; }
+                if (event.text == ",") { root.settings(); return accept; }
                 return reject;
             }
             if (event.text == Key.LeftArrow) { root.previous(); return accept; }
@@ -573,24 +573,13 @@ export component AppWindow inherits Window {
                     Rectangle { width: 12px; }
                 }
                 Text {
-                    text: "Preferences…";
+                    text: "Settings…";
                     font-size: 12px;
                     color: Theme.accent-text;
                     vertical-alignment: center;
                     TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.preferences(); }
-                    }
-                }
-                Rectangle { width: 12px; }
-                account-link := Text {
-                    text: "Account…";
-                    font-size: 12px;
-                    color: Theme.accent-text;
-                    vertical-alignment: center;
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.account(); }
+                        clicked => { root.settings(); }
                     }
                 }
             }

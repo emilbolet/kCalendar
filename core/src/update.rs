@@ -1,4 +1,4 @@
-//! Is there a newer kCalendar? Asks GitHub for the latest release (at most once a day, when the
+//! Is there a newer kCalendar? Asks GitHub for the latest release (at most every `CHECK_EVERY`, when the
 //! preference is on) and picks the download that fits how this copy was installed. Nothing is
 //! installed: the app shows a notice with a Download link.
 //!
@@ -14,8 +14,8 @@ use serde_json::Value;
 pub const DEFAULT_URL: &str = "https://api.github.com/repos/emilbolet/kCalendar/releases/latest";
 pub const RELEASES_PAGE: &str = "https://github.com/emilbolet/kCalendar/releases";
 
-/// Seconds between two checks.
-pub const CHECK_EVERY: i64 = 24 * 3600;
+/// Seconds between two checks (Settings → Updates → Check now asks at once).
+pub const CHECK_EVERY: i64 = 6 * 3600;
 
 /// `meta` keys in the store.
 pub const META_CHECKED_AT: &str = "update_checked_at";
