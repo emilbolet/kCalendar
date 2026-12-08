@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.9.0)
+## 0.9.0 (2026-12-08)
 
 - Events can have a colour of their own: the editor offers the calendar's colour and the nine
   colours of Infomaniak's apps. It is saved in kSuite, so the web app and your other devices show it,
