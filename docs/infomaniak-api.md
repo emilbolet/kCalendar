@@ -275,7 +275,19 @@ Repos on github.com/Infomaniak: `multiplatform-calendar` (shared core, Kotlin Mu
     with `If-None-Match: <the last ETag>` → **304** when nothing changed. Items: `name`, `emails[]`,
     `avatar`, `other` (true = an address collected from mail, not saved in an address book),
     `contacted_times` (map). `mcp-server-contact` uses `https://contacts.infomaniak.com/api/pim/contact/all?with=emails,phones,others,user_id`.
-    Worth trying: `filters=has_email` and the ETag on our hourly contacts pull.
+    **Tried on the real account (2026-12-08, GETs only, an address book of 2 contacts)** with our
+    token on `GET /1/calendar/pim/contact/all?with=emails`:
+    - The answer carries `ETag: <40 hex digits>` (no quotes; `cache-control: no-cache, private`, no
+      `Last-Modified`). The same request again gives the same ETag.
+    - Sent back as `If-None-Match` → **304, empty body**, same ETag. A wrong one → 200 with the full list.
+    - Each query string has its own ETag (`with=emails` vs `…&filters=has_email` differ); `If-None-Match`
+      works on the apps' long query too.
+    - `filters=has_email` and `with=…,others,contacted_times` are accepted; `contacted_times` appears as
+      a field, no `other: true` item showed up on this account. Items also have `id`, `uuid`,
+      `addressbook_id`, `firstname`, `lastname`, `nickname`, `organization`, `note`, `categories`,
+      `favorite`, `hidden`, `color`, `avatar`.
+    - `https://mail.infomaniak.com/api/pim/contact/all` accepts our token as well (same answer).
+    - Not seen yet: that the ETag changes when a contact changes (no contact was edited).
   - **Bookable resources** (meeting rooms, equipment): `GET pim/bookable-resources/all` (mcp server:
     `?with[]=permission`) → `data[]` of `{uuid, name, color, category ("meeting_room", …),
     description, location, floor, capacity, equipments[]}`. An event's `bookable_resource_id` is that
