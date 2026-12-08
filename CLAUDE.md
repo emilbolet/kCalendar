@@ -65,6 +65,7 @@ app/                kcalendar: the Slint UI
   ui/app.slint      main window (toolbar, header + all-day row, time grid, status line, details popup)
   ui/theme.slint    Theme global (fixed accent, event fill / text from the event's colour) + own controls:
                     NewButton (New event + menu), SegmentedSwitch (views), IconButton, OutlineButton, AccentButton
+                    (a window's main action; `danger` red), CheckBox (replaces std's: import it from here)
   ui/details.slint  the event details card (texts and flags come from details.rs)
   ui/editor.slint   the editor window (a separate window, one at a time)
   ui/account.slint  "Connect Infomaniak" window (token help, paste, check)
@@ -170,8 +171,10 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
   and a drag (`move-event` with a negative occ) moves the due day. The server has no subtasks and no task
   reminders (docs/infomaniak-api.md): see "kSuite is the only backend".
 - Colours come from Slint's `Palette`, so light and dark both work. Check both. The accent is ours
-  (`Theme.accent` in theme.slint, not `Palette.accent-background`), so the main window looks the same
-  on every desktop; event boxes take `Theme.event-fill` / `event-text` of the event's colour. The look
+  (`Theme.accent` in theme.slint, not `Palette.accent-background`), so kCalendar looks the same
+  on every desktop: std widgets mix the desktop's accent hue in, and Slint has no public way to
+  override it, so main buttons are `AccentButton` and tick boxes theme.slint's `CheckBox` (a text
+  field's focus line still follows the desktop); event boxes take `Theme.event-fill` / `event-text` of the event's colour. The look
   follows kSuite's web calendar (layout, tinted events), but never its logos or marks: kCalendar is
   an unofficial client.
 

@@ -17,6 +17,7 @@ export global Theme {
     out property <color> surface: self.dark ? Palette.background.brighter(0.25) : Palette.background.darker(0.03);
     out property <color> hover: Palette.foreground.transparentize(0.92);
     out property <color> now: #e01b24;
+    out property <color> danger: #d6222a;
 
     // an event box's fill: its colour over the background, faint
     public pure function event-fill(c: color) -> color {
@@ -28,14 +29,25 @@ export global Theme {
     }
 }
 
-// A pill-shaped button in the accent colour, for the one main action.
+// A button in the accent colour, for a window's main action (Save, Connect, Join); `danger`: red,
+// for the button that deletes.
 export component AccentButton inherits Rectangle {
     in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> danger;
     callback clicked();
-    height: 34px;
+    property <color> base: root.danger ? Theme.danger : Theme.accent;
+    height: 32px;
     min-width: label.preferred-width + 28px;
-    border-radius: self.height / 2;
-    background: touch.pressed ? Theme.accent-pressed : touch.has-hover ? Theme.accent-hover : Theme.accent;
+    border-radius: 6px;
+    background: !root.enabled ? root.base.transparentize(0.55)
+        : touch.pressed ? root.base.darker(0.25)
+        : touch.has-hover || focus.has-focus ? root.base.darker(0.12)
+        : root.base;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
     label := Text {
         text: root.text;
         color: Theme.on-accent;
@@ -44,9 +56,116 @@ export component AccentButton inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
+    // under the TouchArea: on top it would take the click
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
     touch := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => {
+            focus.focus();
+            root.clicked();
+        }
+    }
+    // the keyboard focus: a ring around it
+    if focus.has-focus: Rectangle {
+        x: -2px;
+        y: -2px;
+        width: parent.width + 4px;
+        height: parent.height + 4px;
+        border-radius: parent.border-radius + 2px;
+        border-width: 2px;
+        border-color: root.base.transparentize(0.5);
+    }
+}
+
+// A tick box in the accent colour, a drop-in for the std CheckBox (text, checked, enabled, toggled).
+export component CheckBox inherits Rectangle {
+    in property <string> text;
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled();
+    min-height: 24px;
+    // as wide as the box and its text, like the std CheckBox
+    horizontal-stretch: 0;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.flip(); }
+    function flip() {
+        if (root.enabled) {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+    HorizontalLayout {
+        spacing: root.text != "" ? 8px : 0px;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 4px;
+                border-width: root.checked ? 0px : 1.5px;
+                border-color: touch.has-hover && root.enabled ? Theme.accent : Palette.foreground.transparentize(0.45);
+                background: root.checked ? (touch.has-hover ? Theme.accent-hover : Theme.accent) : transparent;
+                opacity: root.enabled ? 1 : 0.45;
+                if root.checked: Path {
+                    x: 4px;
+                    y: 5px;
+                    width: 10px;
+                    height: 8px;
+                    commands: "M 0 4 L 3.5 7.5 L 10 0.5";
+                    stroke: Theme.on-accent;
+                    stroke-width: 2px;
+                }
+                if focus.has-focus: Rectangle {
+                    x: -3px;
+                    y: -3px;
+                    width: parent.width + 6px;
+                    height: parent.height + 6px;
+                    border-radius: 6px;
+                    border-width: 2px;
+                    border-color: Theme.accent.transparentize(0.5);
+                }
+            }
+        }
+        Text {
+            text: root.text;
+            color: Palette.foreground;
+            opacity: root.enabled ? 1 : 0.5;
+            font-size: 13px;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    // under the TouchArea: on top it would take the click
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == " ") {
+                root.flip();
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            focus.focus();
+            root.flip();
+        }
     }
 }
 

@@ -1,7 +1,8 @@
 // The event details card, shown in a popup beside a clicked event. Rust (app/src/details.rs) decides
 // every text and flag; this file only lays them out.
 
-import { Button, CheckBox, Palette } from "std-widgets.slint";
+import { Button, Palette } from "std-widgets.slint";
+import { AccentButton, CheckBox } from "theme.slint";
 
 export struct Person {
     symbol: string,
@@ -113,9 +114,8 @@ export component DetailsCard inherits Rectangle {
             HorizontalLayout {
                 spacing: 6px;
                 alignment: start;
-                Button {
+                AccentButton {
                     text: "Join kMeet meeting";
-                    primary: true;
                     clicked => { root.join(root.details.meet-url); }
                 }
                 Button {
@@ -198,9 +198,8 @@ export component DetailsCard inherits Rectangle {
                 text: "Delete";
                 clicked => { root.tell = true; root.confirm-delete = true; }
             }
-            Button {
+            AccentButton {
                 text: "Edit";
-                primary: true;
                 clicked => { root.edit(); }
             }
         }
@@ -233,9 +232,9 @@ export component DetailsCard inherits Rectangle {
                     text: "This and later";
                     clicked => { root.delete(1, root.details.notify-label != "" && root.tell); }
                 }
-                Button {
+                AccentButton {
                     text: root.details.recurring ? "All" : "Delete";
-                    primary: true;
+                    danger: true;
                     clicked => { root.delete(0, root.details.notify-label != "" && root.tell); }
                 }
             }

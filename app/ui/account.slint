@@ -2,6 +2,7 @@
 // Rust (app/src/account.rs) checks the token off the UI thread and saves it.
 
 import { Button, LineEdit, Palette } from "std-widgets.slint";
+import { AccentButton } from "theme.slint";
 
 component Para inherits Text {
     color: Palette.foreground;
@@ -98,9 +99,8 @@ export component AccountWindow inherits Window {
                 text: "Cancel";
                 clicked => { root.cancel(); }
             }
-            Button {
+            AccentButton {
                 text: root.state == 1 ? "Checking…" : "Connect";
-                primary: true;
                 enabled: root.state != 1;
                 clicked => { root.connect(); }
             }

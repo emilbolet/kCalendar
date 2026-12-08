@@ -9,6 +9,8 @@
   current time line starts with a dot. The calendars' tick boxes take the calendars' colours.
   kCalendar's blue no longer follows the desktop's accent colour. In a narrow window the New
   button moves into the toolbar.
+- The editor, task, Preferences and account windows and the event card use the same blue: their
+  main buttons (Save, Edit, Join, Connect) and their tick boxes. Delete confirmations are red.
 
 ## 0.9.0 (2026-12-08)
 

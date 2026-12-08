@@ -1,7 +1,8 @@
 // The task window: title, calendar, due day, priority, done, notes. One at a time, like the event
 // editor. Rust (app/src/task_window.rs) fills it and reads it back.
 
-import { Button, CheckBox, ComboBox, LineEdit, Palette, TextEdit } from "std-widgets.slint";
+import { Button, ComboBox, LineEdit, Palette, TextEdit } from "std-widgets.slint";
+import { AccentButton, CheckBox } from "theme.slint";
 import { DateField } from "editor.slint";
 import { MiniDay } from "minical.slint";
 
@@ -167,9 +168,9 @@ export component TaskWindow inherits Window {
                     text: "Keep it";
                     clicked => { root.confirm-delete = false; }
                 }
-                Button {
+                AccentButton {
                     text: "Delete";
-                    primary: true;
+                    danger: true;
                     clicked => { root.delete(); }
                 }
             }
@@ -185,9 +186,8 @@ export component TaskWindow inherits Window {
                 text: root.read-only ? "Close" : "Cancel";
                 clicked => { root.cancel(); }
             }
-            if !root.read-only: Button {
+            if !root.read-only: AccentButton {
                 text: "Save";
-                primary: true;
                 clicked => { root.save(); }
             }
         }

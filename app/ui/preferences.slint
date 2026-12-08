@@ -2,7 +2,8 @@
 // new versions.
 // Rust (app/src/preferences.rs) saves every change at once; there is no OK button to forget.
 
-import { Button, CheckBox, Palette, SpinBox } from "std-widgets.slint";
+import { Button, Palette, SpinBox } from "std-widgets.slint";
+import { AccentButton, CheckBox } from "theme.slint";
 import { ReminderLine, ReminderRow } from "editor.slint";
 
 component Label inherits Text {
@@ -183,9 +184,8 @@ export component PreferencesWindow inherits Window {
                 clicked => { root.account(); }
             }
             Rectangle { horizontal-stretch: 1; }
-            Button {
+            AccentButton {
                 text: "Close";
-                primary: true;
                 clicked => { root.done(); }
             }
         }

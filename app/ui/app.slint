@@ -1,7 +1,7 @@
 // kCalendar main window: toolbar with view switch, mini calendar sidebar, the active view (time grid
 // for day / work week / week, or month), the details card and the status line.
 
-import { Button, CheckBox, Palette, ScrollView } from "std-widgets.slint";
+import { Button, Palette, ScrollView } from "std-widgets.slint";
 import { DetailsCard, Details, Person } from "details.slint";
 import { EditorWindow, Day } from "editor.slint";
 import { TimeGrid, DayHeader, EventBox, AllDayBox } from "timegrid.slint";
@@ -10,7 +10,7 @@ import { MiniCalendar, MiniDay } from "minical.slint";
 import { AccountWindow } from "account.slint";
 import { TaskWindow } from "task.slint";
 import { PreferencesWindow } from "preferences.slint";
-import { Theme, AccentButton, NewButton, SegmentedSwitch, IconButton, OutlineButton } from "theme.slint";
+import { Theme, AccentButton, CheckBox, NewButton, SegmentedSwitch, IconButton, OutlineButton } from "theme.slint";
 
 export { Details, Person, EditorWindow, AccountWindow, PreferencesWindow, TaskWindow, Day, DayHeader, EventBox, AllDayBox, MonthCell, MonthChip, MiniDay }
 
@@ -656,9 +656,8 @@ export component AppWindow inherits Window {
                             root.move-confirmed(root.move-question.notify-label != "" && root.tell-moved, 1);
                         }
                     }
-                    Button {
+                    AccentButton {
                         text: root.move-question.action;
-                        primary: true;
                         clicked => {
                             root.move-asking = false;
                             root.move-confirmed(root.move-question.notify-label != "" && root.tell-moved, 0);

@@ -1,7 +1,8 @@
 // The event editor window. Rust (app/src/editor.rs) fills the fields, moves the end when the start
 // moves, validates and saves; this file only shows the form.
 
-import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, SpinBox, TextEdit } from "std-widgets.slint";
+import { Button, ComboBox, LineEdit, Palette, ScrollView, SpinBox, TextEdit } from "std-widgets.slint";
+import { AccentButton, CheckBox } from "theme.slint";
 import { MiniCalendar, MiniDay } from "minical.slint";
 
 // a participant line: name (or address), the address when there is a name, the answer
@@ -650,9 +651,9 @@ export component EditorWindow inherits Window {
                         text: "Keep it";
                         clicked => { root.confirm-delete = false; }
                     }
-                    Button {
+                    AccentButton {
                         text: root.recurring ? "Delete all" : "Delete";
-                        primary: true;
+                        danger: true;
                         clicked => { root.delete(root.notify-label != "" && root.tell); }
                     }
                 }
@@ -682,9 +683,8 @@ export component EditorWindow inherits Window {
                         text: "This and later";
                         clicked => { root.save-as(1); }
                     }
-                    Button {
+                    AccentButton {
                         text: "All";
-                        primary: true;
                         clicked => { root.save-as(0); }
                     }
                 }
@@ -705,9 +705,8 @@ export component EditorWindow inherits Window {
                     text: "Cancel";
                     clicked => { root.cancel(); }
                 }
-                Button {
+                AccentButton {
                     text: "Save";
-                    primary: true;
                     clicked => { root.save(); }
                 }
             }
