@@ -11,6 +11,8 @@ Token guide: https://faq.infomaniak.com/2582
 Sources: Infomaniak's own calendar client (github.com/Infomaniak/mcp-server-calendar,
 `src/calendar-client.ts`), the kMeet "Plan a conference" docs
 (developer.infomaniak.com/docs/api/post/1/kmeet/rooms), and notes in github.com/nikube/kmeet.
+Infomaniak's mobile calendar apps are open source too (see "What Infomaniak's own apps do" below).
+They are GPL-3.0 and kCalendar is MIT: read them for behaviour, never copy their code in.
 
 Responses are wrapped: `{"result": "success", "data": ...}`. Errors:
 `{"result": "error", "error": {"code", "description"}}`.
@@ -241,6 +243,54 @@ Format from the web app's JS (calendar.infomaniak.com `main.*.js` / `937.*.js`),
   `external_meet_room_urls[]`, `color`, `attachments`, `has_attachments`, `bookable_resource_id`,
   `sequence`, `status`, `done`, `progress`, `event_poll_id`, `scheduled_absence_uuid`, `created_at`,
   `updated_at`.
+
+## What Infomaniak's own apps do (read from their code 2026-12-08, not tried here yet)
+
+Repos on github.com/Infomaniak: `multiplatform-calendar` (shared core, Kotlin Multiplatform),
+`android-calendar` and `ios-calendar` (the apps on top of it), `mcp-server-calendar`,
+`mcp-server-contact`. Read at their commits of 2026-12-08.
+
+- **Events go over CalDAV, not this REST API.** The core logs in with OAuth, then makes an application
+  password with `POST https://api.infomaniak.com/2/profile/applications/passwords` `{"name":
+  "calendar - <date>"}` → `data{id, name, password}`, and talks CalDAV (Basic auth, the login from
+  `GET /2/profile` `data.login`) to `https://sync.infomaniak.com` (a SabreDAV server). Their Rust crate
+  `CalendarKmpDav/rust/caldav_bridge` (fast-dav-rs + icalendar) does it. So the apps teach us little
+  about `/pim/event` itself; kCalendar stays on REST (see CLAUDE.md).
+- **The REST fields as iCalendar properties** (what CalDAV shows of an event): `X-INFOMANIAK-MEET-ROOM-URL`
+  (`meet_room_url`), `X-INFOMANIAK-BOOKABLE` (`bookable_resource_id`, a resource UUID),
+  `X-INFOMANIAK-COLOR` (`color`, always `#RRGGBB`), `X-INFOMANIAK-ATTACH` (`attachments`), `CLASS`
+  (`private`), `TRANSP` (`freebusy`), VALARMs (`alarms`). Only `DISPLAY`, `AUDIO` and `EMAIL` alarms
+  are editable there; others (webhooks) are kept as they are, as kCalendar does.
+- **Read-only calendars over CalDAV**: the server reports the calendar home's owner as `DAV:owner` of
+  every collection, shares included; only `current-user-privilege-set` tells read-only apart. (REST:
+  `permission`, as above.)
+- **Their REST calls** go to the product hosts with OAuth: `https://calendar.infomaniak.com/api/…`
+  (the web app's base), `https://mail.infomaniak.com/api/…`, `https://api.infomaniak.com/1|2/…`. JSON
+  is snake_case. Our token works on `https://api.infomaniak.com/1/calendar/pim/…`; that the same paths
+  answer there (as `/pim/event` did) is likely, not tried:
+  - **kMeet link**: `GET pim/calendar/meet-room` → `data.meet_room_url`. That is all the apps do for
+    kMeet: a URL, no room options. Nothing in the three repos sets or edits options of a room
+    (roadmap item 2 gets no help here).
+  - **Contacts**: `GET https://mail.infomaniak.com/api/pim/contact/all?with=emails,details,others,contacted_times&filters=has_email`,
+    with `If-None-Match: <the last ETag>` → **304** when nothing changed. Items: `name`, `emails[]`,
+    `avatar`, `other` (true = an address collected from mail, not saved in an address book),
+    `contacted_times` (map). `mcp-server-contact` uses `https://contacts.infomaniak.com/api/pim/contact/all?with=emails,phones,others,user_id`.
+    Worth trying: `filters=has_email` and the ETag on our hourly contacts pull.
+  - **Bookable resources** (meeting rooms, equipment): `GET pim/bookable-resources/all` (mcp server:
+    `?with[]=permission`) → `data[]` of `{uuid, name, color, category ("meeting_room", …),
+    description, location, floor, capacity, equipments[]}`. An event's `bookable_resource_id` is that
+    `uuid`. Free or not: `POST pim/bookable-resources/availability` (all) or
+    `POST pim/bookable-resources/{uuid}/availability`, body `{start, end ("Y-m-d H:i:s"),
+    timezone_start, timezone_end, rrule}` → `data{<uuid>: bool}`. Busy times: `POST
+    pim/event/bookable-availability` `{bookable_resource_uuids[], from, to}` → `data{"bookable#<uuid>":
+    [{start, end (ISO), fullday, title, organizer, is_owner}]}`.
+  - **Organisations**: `GET https://api.infomaniak.com/1/accounts` → `data[]{id, name}`.
+- **Event colours** offered by the apps (the calendar's colour first, as "Default"): Orange `#F97207`,
+  Yellow `#ECB306`, Lime `#83BB03`, Emerald `#23A662`, Blue `#0C93EB`, Purple `#9346FF`, Magenta
+  `#D734CC`, Brown `#B87138`, Gray `#62748E`. An event's own colour is `color`; kCalendar keeps it
+  (`to_api` starts from the server copy) but shows and edits only the calendar's.
+- `mcp-server-calendar`'s `updateEvent` sends `alarms` back as GET gave them, which the server refuses
+  (see Reminders): that client is not proof of what works.
 
 ## Unverified (assumptions in the code, confirm with the Python app's `calendula --probe`)
 
