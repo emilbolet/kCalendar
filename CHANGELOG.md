@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased (0.8.1)
+## Unreleased (0.9.0)
 
+- Events can have a colour of their own: the editor offers the calendar's colour and the nine
+  colours of Infomaniak's apps. It is saved in kSuite, so the web app and your other devices show it,
+  and colours set there show here (one that isn't among the nine can be kept). The week, month and
+  day views and the event card use it. In a repeating event it belongs to the whole series.
 - The hourly look at your address book downloads it only when it changed (the server says
   "unchanged" otherwise), which matters for large address books.
 

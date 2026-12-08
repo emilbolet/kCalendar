@@ -95,6 +95,7 @@ fn pull_then_push_create_update_delete() {
         meet_url: None,
         attendees: vec![],
         alarms: vec![Alarm::display(5)],
+        color: None,
         exceptions: Default::default(),
     };
     let id = store.save_local(None, &ev).unwrap();
@@ -198,6 +199,90 @@ fn reminders_sync_both_ways() {
     store.save_local(Some(row.local_id), &ev).unwrap();
     run_once(&store, &api).unwrap();
     assert_eq!(api.event(sid).unwrap()["alarms"], serde_json::json!([]));
+}
+
+/// An event's own colour: read, changed and cleared here, changed on the server, kept through
+/// other changes (a PUT without `color` clears it), and on a new event.
+#[test]
+fn event_colour_syncs_both_ways() {
+    let Some(mock) = start_mock() else {
+        eprintln!("skipped: python3 with dateutil is needed for tools/mock_server.py");
+        return;
+    };
+    let api = InfomaniakApi::new(&mock.url, "test-token");
+    let store = Store::open_in_memory().unwrap();
+    run_once(&store, &api).unwrap();
+    let find = |title: &str| {
+        store
+            .events()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.event.title == title)
+            .unwrap()
+    };
+    let dinner = find("Dinner with Sofie");
+    assert_eq!(dinner.event.color.as_deref(), Some("#23a662"));
+    assert_eq!(find("Dentist").event.color, None, "the calendar's");
+
+    // another change keeps it
+    let sid = dinner.event.server_id.unwrap();
+    let mut ev = dinner.event.clone();
+    ev.title = "Dinner with Sofie and Bo".into();
+    store.save_local(Some(dinner.local_id), &ev).unwrap();
+    run_once(&store, &api).unwrap();
+    let row = store.by_server_id(sid).unwrap().unwrap();
+    assert!(row.error.is_none(), "{:?}", row.error);
+    assert_eq!(api.event(sid).unwrap()["color"], "#23a662");
+
+    // changed here (in any case: the server takes lowercase only)
+    let mut ev = row.event.clone();
+    ev.color = Some("#F97207".into());
+    store.save_local(Some(row.local_id), &ev).unwrap();
+    run_once(&store, &api).unwrap();
+    let row = store.by_server_id(sid).unwrap().unwrap();
+    assert!(row.error.is_none(), "{:?}", row.error);
+    assert_eq!(api.event(sid).unwrap()["color"], "#f97207");
+
+    // changed on the server while the title changes here: both kept
+    let server = api.event(sid).unwrap();
+    let mut body = Event::from_api(&server)
+        .unwrap()
+        .to_api(Some(&server))
+        .unwrap();
+    body["color"] = serde_json::json!("#9346ff");
+    api.update_event(sid, &body).unwrap();
+    let mut ev = row.event.clone();
+    ev.title = "Dinner".into();
+    store.save_local(Some(row.local_id), &ev).unwrap();
+    run_once(&store, &api).unwrap();
+    let row = store.by_server_id(sid).unwrap().unwrap();
+    assert_eq!(row.event.color.as_deref(), Some("#9346ff"));
+    let server = api.event(sid).unwrap();
+    assert_eq!(
+        (&server["title"], &server["color"]),
+        (&"Dinner".into(), &"#9346ff".into())
+    );
+
+    // cleared here: the calendar's again
+    let mut ev = row.event.clone();
+    ev.color = None;
+    store.save_local(Some(row.local_id), &ev).unwrap();
+    run_once(&store, &api).unwrap();
+    assert!(api.event(sid).unwrap()["color"].is_null());
+    assert_eq!(store.by_server_id(sid).unwrap().unwrap().event.color, None);
+
+    // a new event with its own colour
+    let mut new = meeting("Coloured");
+    new.attendees.clear();
+    new.color = Some("#0c93eb".into());
+    let local = store.save_local(None, &new).unwrap();
+    run_once(&store, &api).unwrap();
+    let row = store.event(local).unwrap().unwrap();
+    assert!(row.error.is_none(), "{:?}", row.error);
+    assert_eq!(
+        api.event(row.event.server_id.unwrap()).unwrap()["color"],
+        "#0c93eb"
+    );
 }
 
 /// The account's default reminders, changed here: saved to kSuite (read shape), kept here until then.
@@ -321,6 +406,7 @@ fn old_series_deleted_on_server_goes_away() {
         meet_url: None,
         attendees: vec![],
         alarms: vec![],
+        color: None,
         exceptions: Default::default(),
     };
     let sid = api.create_event(&series.to_api(None).unwrap()).unwrap();
@@ -373,6 +459,7 @@ fn meeting(title: &str) -> Event {
         meet_url: None,
         attendees: vec![],
         alarms: vec![],
+        color: None,
         exceptions: Default::default(),
     }
 }
@@ -545,6 +632,7 @@ fn browsed_months_outside_the_window_are_synced() {
         meet_url: None,
         attendees: vec![],
         alarms: vec![],
+        color: None,
         exceptions: Default::default(),
     };
     let id = maker.save_local(None, &far).unwrap();
@@ -632,6 +720,7 @@ fn empty_location_and_null_fields_are_accepted() {
         meet_url: None,
         attendees: vec![],
         alarms: vec![],
+        color: None,
         exceptions: Default::default(),
     };
     let id = store.save_local(None, &ev).unwrap();

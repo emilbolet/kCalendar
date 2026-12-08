@@ -60,7 +60,8 @@ pub fn merge(local: &Event, base: &Event, fresh: &Event) -> Event {
         rrule,
         meet_url,
         attendees,
-        alarms
+        alarms,
+        color
     );
     out.server_id = fresh.server_id.or(local.server_id);
     out
@@ -810,6 +811,7 @@ mod tests {
             meet_url: None,
             attendees: vec![],
             alarms: vec![],
+            color: None,
             exceptions: Default::default(),
         }
     }

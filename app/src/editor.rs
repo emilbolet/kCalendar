@@ -87,6 +87,57 @@ pub struct Form {
     pub kmeet_options: KmeetOptions,
     /// Send invitations / updates by e-mail.
     pub notify: bool,
+    /// The event's own colour (`#rrggbb`); `None` = its calendar's.
+    pub color: Option<String>,
+}
+
+/// The colours an event can have besides its calendar's: those Infomaniak's apps offer
+/// (docs/infomaniak-api.md), as the server wants them (lowercase).
+pub const EVENT_COLORS: [(&str, &str); 9] = [
+    ("Orange", "#f97207"),
+    ("Yellow", "#ecb306"),
+    ("Lime", "#83bb03"),
+    ("Emerald", "#23a662"),
+    ("Blue", "#0c93eb"),
+    ("Purple", "#9346ff"),
+    ("Magenta", "#d734cc"),
+    ("Brown", "#b87138"),
+    ("Gray", "#62748e"),
+];
+
+/// The editor's colour swatches: the calendar's (`None`) first, then [`EVENT_COLORS`], then
+/// `current` when it is another (set on the web, say), so it can be kept. With the index of
+/// `current` among them.
+pub fn color_choices(current: Option<&str>) -> (Vec<Option<String>>, usize) {
+    let mut choices: Vec<Option<String>> = std::iter::once(None)
+        .chain(EVENT_COLORS.iter().map(|(_, hex)| Some(hex.to_string())))
+        .collect();
+    let Some(cur) = current.map(|c| c.trim().to_ascii_lowercase()) else {
+        return (choices, 0);
+    };
+    let at = match choices
+        .iter()
+        .position(|c| c.as_deref() == Some(cur.as_str()))
+    {
+        Some(i) => i,
+        None => {
+            choices.push(Some(cur));
+            choices.len() - 1
+        }
+    };
+    (choices, at)
+}
+
+/// A swatch's name, for screen readers: "Calendar colour", a preset's name or the hex.
+pub fn color_name(choice: Option<&str>) -> String {
+    match choice {
+        None => "Calendar colour".into(),
+        Some(hex) => EVENT_COLORS
+            .iter()
+            .find(|(_, h)| h.eq_ignore_ascii_case(hex))
+            .map(|(name, _)| name.to_string())
+            .unwrap_or_else(|| hex.to_string()),
+    }
 }
 
 pub fn fmt_time(t: NaiveTime) -> String {
@@ -225,6 +276,7 @@ impl Form {
             kmeet: false,
             kmeet_options: KmeetOptions::default(),
             notify: true,
+            color: None,
         }
     }
 
@@ -267,6 +319,7 @@ impl Form {
             alarms: ev.alarms.clone(),
             guests: ev.attendees.iter().map(|a| a.address.clone()).collect(),
             kmeet: ev.meet_url.is_some(),
+            color: ev.color.clone(),
             kmeet_options: KmeetOptions::default(),
             notify: false,
         }
@@ -364,6 +417,7 @@ impl Form {
             meet_url: None,
             attendees: vec![],
             alarms: vec![],
+            color: None,
             exceptions: Default::default(),
         });
         ev.when = match (orig, occurrence) {
@@ -378,6 +432,7 @@ impl Form {
         ev.location = self.location.trim().to_string();
         ev.description = self.notes.clone();
         ev.alarms = self.alarms.clone();
+        ev.color = self.color.clone();
         // an unchanged rule stays as written (its parameter order, a lower-case FREQ ...)
         let unchanged = orig.and_then(|o| o.rrule.as_deref()).filter(|old| {
             !base.is_empty()
@@ -592,7 +647,8 @@ pub fn as_shown(ev: &Event, occ: &When) -> Event {
 /// What only one occurrence can have of its own: title, place, notes and times. The rest of the
 /// form is the series'.
 const SERIES_ONLY: &str = "Only this one can change the title, place, notes and times. The repeat, \
-     participants, calendar, meeting and reminder belong to the whole series: choose All for those.";
+     participants, calendar, colour, meeting and reminder belong to the whole series: choose All for \
+     those.";
 
 impl Form {
     /// The form saved for the occurrence `occ` of the series `orig` alone ("only this one").
@@ -605,7 +661,18 @@ impl Form {
         occ: &When,
         zone: &Z,
     ) -> Result<OccurrenceOp, String> {
-        fn series_part(f: &Form) -> (&Repeat, &Ends, i64, &Vec<String>, bool, &Vec<Alarm>) {
+        #[allow(clippy::type_complexity)]
+        fn series_part(
+            f: &Form,
+        ) -> (
+            &Repeat,
+            &Ends,
+            i64,
+            &Vec<String>,
+            bool,
+            &Vec<Alarm>,
+            &Option<String>,
+        ) {
             (
                 &f.repeat,
                 &f.ends,
@@ -613,6 +680,7 @@ impl Form {
                 &f.guests,
                 f.kmeet,
                 &f.alarms,
+                &f.color,
             )
         }
         if series_part(self) != series_part(opened) {
@@ -829,6 +897,7 @@ mod tests {
             meet_url: Some("https://kmeet.infomaniak.com/x".into()),
             attendees: vec![],
             alarms: vec![Alarm::display(5)],
+            color: None,
             exceptions: Default::default(),
         }
     }
@@ -901,6 +970,35 @@ mod tests {
             }
         );
         assert_eq!(out.rrule, None);
+    }
+
+    #[test]
+    fn colour_choices_and_round_trip() {
+        // the calendar's first, then the nine presets
+        let (choices, i) = color_choices(None);
+        assert_eq!((choices.len(), i), (10, 0));
+        assert_eq!(choices[0], None);
+        assert_eq!(choices[1].as_deref(), Some("#f97207"));
+        // a preset, in any case: its swatch
+        assert_eq!(color_choices(Some("#D734CC")).1, 7);
+        // another colour (set on the web): an extra swatch, last, so it can be kept
+        let (choices, i) = color_choices(Some("#123456"));
+        assert_eq!((choices.len(), i), (11, 10));
+        assert_eq!(choices[10].as_deref(), Some("#123456"));
+        assert_eq!(color_name(None), "Calendar colour");
+        assert_eq!(color_name(Some("#23A662")), "Emerald");
+        assert_eq!(color_name(Some("#123456")), "#123456");
+
+        let mut ev = event(None);
+        ev.color = Some("#9346ff".into());
+        let mut f = Form::from_event(&ev, None, &cet());
+        assert_eq!(f.color.as_deref(), Some("#9346ff"));
+        f.title = "Renamed".into();
+        let out = f.to_event(Some(&ev), None, &cet()).unwrap();
+        assert_eq!(out.color.as_deref(), Some("#9346ff"), "kept");
+        f.color = None;
+        assert_eq!(f.to_event(Some(&ev), None, &cet()).unwrap().color, None);
+        assert_eq!(Form::new_at(at(1, 1, 9, 0).naive_local(), 101).color, None);
     }
 
     #[test]
@@ -1169,9 +1267,12 @@ mod tests {
             }
         );
 
-        // the repeat is the series': refused
+        // the repeat is the series': refused; so is the colour
         let mut g = f.clone();
         g.repeat = Repeat::Weekly;
+        assert!(g.only_this(&opened, &ev, &wed, &cet()).is_err());
+        let mut g = f.clone();
+        g.color = Some("#f97207".into());
         assert!(g.only_this(&opened, &ev, &wed, &cet()).is_err());
 
         // opened again, it shows its own title; "All" with that title untouched keeps the series'

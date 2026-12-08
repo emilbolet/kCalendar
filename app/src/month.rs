@@ -7,7 +7,7 @@ use kcalendar_core::model::{Calendar, When};
 use kcalendar_core::recur;
 use kcalendar_core::store::{StoredEvent, StoredTask};
 
-use crate::week::{parse_color, FALLBACK_COLOR};
+use crate::week::{event_color, parse_color, FALLBACK_COLOR};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chip {
@@ -51,10 +51,13 @@ pub fn layout(
 
     for row in events {
         let ev = &row.event;
-        let color = colors
-            .get(&ev.calendar_id)
-            .copied()
-            .unwrap_or(FALLBACK_COLOR);
+        let color = event_color(
+            ev,
+            colors
+                .get(&ev.calendar_id)
+                .copied()
+                .unwrap_or(FALLBACK_COLOR),
+        );
         let title_of = |text: &str| {
             let title = if text.trim().is_empty() {
                 "(no title)".to_string()
@@ -184,6 +187,7 @@ mod tests {
                 meet_url: None,
                 attendees: vec![],
                 alarms: vec![],
+                color: None,
                 exceptions: Default::default(),
             },
             server_raw: None,

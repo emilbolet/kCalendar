@@ -30,7 +30,8 @@ core/               kcalendar-core: no UI, testable headless
   src/api.rs        InfomaniakApi (ureq, blocking), check_account() for the account window. ApiError: Network (offline/5xx/429), Auth (401/403), NotFound, Api;
                     contacts() sends the list's last ETag (meta `contacts_etag`): Contacts::Unchanged on a 304
   src/model.rs      Calendar, Event, When (Timed/AllDay), Alarm (the API's `alarms`: read shape in, write shape
-                    out: number + unit + type), from_api / to_api
+                    out: number + unit + type), from_api / to_api; Event.color (own colour, None = the
+                    calendar's: sent on every PUT in lowercase, left out it is cleared)
   src/reminders.rs  due(): which reminders to show now (the events' notification alarms; e-mail / webhook ones
                     are Infomaniak's), label() / describe(), unit-tested
   src/settings.rs   preferences as settings.json in the config folder (sync minutes, keep running, hidden
@@ -68,7 +69,8 @@ app/                kcalendar: the Slint UI
   ui/task.slint     the task window (title, calendar, due day, priority, done, notes; one at a time)
   ui/preferences.slint  the Preferences window (saved at once by src/preferences.rs)
   ui/timegrid.slint day / work week / week grid;  ui/month.slint month grid;  ui/minical.slint mini calendar
-  src/week.rs       week layout in hours/days (lanes, all-day rows), one box per occurrence, unit-tested
+  src/week.rs       week layout in hours/days (lanes, all-day rows), one box per occurrence, event_color()
+                    (its own, else the calendar's: views and card), unit-tested
   src/details.rs    what the details card shows (when text, rule in words, reminder, people), unit-tested
   src/tasks.rs      sidebar task rows (order, due labels, overdue), which tasks show, chips on the due day
                     (dragged: moved() shifts the due day), priority choices; unit-tested
@@ -77,7 +79,8 @@ app/                kcalendar: the Slint UI
   src/month.rs      month view chips per day cell, unit-tested
   src/minical.rs    mini calendar month grid with ISO week numbers, unit-tested
   src/editor.rs     editor Form: from/to Event, validation, repeat presets, series shift, participants
-                    (suggestions, typed addresses), finish() = attendees + kMeet + PushRequest; unit-tested
+                    (suggestions, typed addresses), finish() = attendees + kMeet + PushRequest, the colour
+                    swatches (EVENT_COLORS: Infomaniak's apps' presets; color_choices()); unit-tested
   src/edit_window.rs  opens EditorWindow and moves values between it and Form (Hooks: save, delete); the
                     reminder lines (editor::AlarmField, up to 5; webhooks shown, not edited)
   src/drag.rs       what a drag does: moved() (days + minutes on the local wall clock), apply() (a series
@@ -141,7 +144,8 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
   end. The API wants wall-clock `"Y-m-d H:i:s"` plus `timezone_start/end`, not UTC or ISO; it answers ISO
   with offset. The UI works in local naive time.
 - **Preserve unknown server data:** PUT bodies start from the fresh server copy (`to_api(Some(fresh))`),
-  so attachments, colour, bookable_resource_id survive.
+  so attachments, bookable_resource_id survive. Like `alarms`, `color` is modelled and always sent
+  (a PUT without it clears it).
 - **Recurring events:** one row per series; `recur::occurrences` expands them locally, timed ones in the
   event's own zone (wall clock survives DST). Occurrences deleted or changed on the web are read into
   `Event::exceptions` (deleted from the series' GET, changed from the list's `specific_oc` items) and

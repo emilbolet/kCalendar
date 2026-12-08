@@ -86,6 +86,9 @@ def body_errors(body):
             errors.append(f"The alarms.{i}.type field is required.")
     if "location" in body and not (isinstance(body["location"], str) and body["location"].strip()):
         errors.append("The location field must be a string.")
+    # an event's colour (seen 2026-12-08): "#" + 6 lowercase hex digits; null and "" clear it
+    if body.get("color") and not re.fullmatch(r"#[0-9a-f]{6}", str(body["color"])):
+        errors.append("The color field format is invalid.")
     if "progress" in body and not isinstance(body["progress"], int):
         errors.append("The progress field must be an integer.")
     if "recurrence_id" in body:
@@ -200,6 +203,7 @@ class FakeInfomaniak:
             o.setdefault(k, None)
         if not o.get("location"):
             o["location"] = None
+        o["color"] = o.get("color") or None   # "" sent = cleared (seen 2026-12-08)
         if ev.get("fullday"):
             # like the real API (seen 2026-12-06): all-day events have bare dates and the zone UTC
             o["start"] = (start or ev["start"])[:10]
@@ -507,7 +511,8 @@ if __name__ == "__main__":
              alarms=[alarm_out(60), alarm_out(1440, "EMAIL", "HOURLY")])
     fake.add(calendar_id=101, title="Christmas market", start=d(4, "00:00"), end=d(6, "00:00"), fullday=True)
     fake.add(calendar_id=102, title="Planning workshop", start=d(3, "10:00"), end=d(3, "12:00"))
-    fake.add(calendar_id=101, title="Dinner with Sofie", start=d(4, "18:30"), end=d(4, "21:00"))
+    fake.add(calendar_id=101, title="Dinner with Sofie", start=d(4, "18:30"), end=d(4, "21:00"),
+             color="#23a662")   # its own colour, not the calendar's
     fake.add(calendar_id=102, title="1:1 with Anna", start=d(2, "11:00"), end=d(2, "11:30"), meet_room_url="https://kmeet.infomaniak.com/oneonone")
     fake.add(calendar_id=101, title="Birthday Mum", start=d(9, "00:00"), end=d(10, "00:00"), fullday=True)
     day = lambda off: f"{today + timedelta(days=off)} 00:00:00"

@@ -91,6 +91,9 @@ pub struct Event {
     /// Reminders (the API's `alarms`), for the whole series.
     #[serde(default)]
     pub alarms: Vec<Alarm>,
+    /// The event's own colour (`#rrggbb`); `None` = its calendar's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     /// Single occurrences of a series deleted or changed (here or elsewhere). Changed here they are
     /// pushed as [`OccurrenceOp`]s; the series itself is not sent for them.
     #[serde(default, skip_serializing_if = "Exceptions::is_empty")]
@@ -448,6 +451,7 @@ impl Event {
                 .as_array()
                 .map(|a| a.iter().map(Alarm::from_api).collect())
                 .unwrap_or_default(),
+            color: opt_str(v, "color").filter(|c| !c.trim().is_empty()),
             exceptions: Exceptions {
                 removed,
                 moved: Vec::new(),
@@ -456,8 +460,9 @@ impl Event {
     }
 
     /// Body for POST/PUT. Starts from `base` (the fresh server copy) so fields we do not model
-    /// (attachments, colour, bookable_resource_id, ...) are kept. `alarms` is always sent, in the
-    /// write shape: left out, the server deletes them. Its null fields are left
+    /// (attachments, bookable_resource_id, ...) are kept. `alarms` is always sent, in the
+    /// write shape: left out, the server deletes them; so is `color` when there is one (left out, the
+    /// calendar's), in lowercase (the server refuses capitals). Its null fields are left
     /// out: the API refuses them sent back (`progress`, `recurrence_id`, ...; a PUT without them
     /// keeps them empty).
     pub fn to_api(&self, base: Option<&Value>) -> Result<Value> {
@@ -537,6 +542,10 @@ impl Event {
             "alarms".into(),
             Value::Array(self.alarms.iter().map(Alarm::to_api).collect()),
         );
+        match &self.color {
+            Some(c) => o.insert("color".into(), json!(c.trim().to_ascii_lowercase())),
+            None => o.remove("color"),
+        };
         if let Some(id) = self.server_id {
             o.insert("id".into(), json!(id));
             o.insert("parent_updated".into(), json!(false));

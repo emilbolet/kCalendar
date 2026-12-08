@@ -398,6 +398,7 @@ mod tests {
             meet_url: None,
             attendees: vec![],
             alarms: vec![],
+            color: None,
             exceptions: Default::default(),
         }
     }

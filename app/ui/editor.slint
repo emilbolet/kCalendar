@@ -183,6 +183,11 @@ export component EditorWindow inherits Window {
     in property <[string]> calendars;
     in property <[color]> calendar-colors;
     in-out property <int> calendar-index;
+    // the event's colour: swatch 0 is the calendar's (a ring in the calendar's colour), then the
+    // presets (and a colour set elsewhere); names for screen readers
+    in property <[color]> color-choices;
+    in property <[string]> color-names;
+    in-out property <int> color-index;
     in-out property <string> title-text;
     in-out property <bool> all-day;
     in-out property <Day> start-day;
@@ -287,6 +292,42 @@ export component EditorWindow inherits Window {
                             ComboBox {
                                 model: root.calendars;
                                 current-index <=> root.calendar-index;
+                            }
+                        }
+                    }
+                    Row {
+                        Label {
+                            text: "Colour";
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            for c[i] in root.color-choices: Rectangle {
+                                width: 24px;
+                                height: 24px;
+                                border-radius: self.width / 2;
+                                // the chosen one: a ring around the swatch
+                                border-width: i == root.color-index ? 2px : 0px;
+                                border-color: Palette.foreground;
+                                accessible-role: button;
+                                accessible-label: root.color-names[i];
+                                accessible-checked: i == root.color-index;
+                                accessible-action-default => { root.color-index = i; }
+                                // the calendar's colour as a hollow ring (it is no colour of the event's
+                                // own), the others filled
+                                Rectangle {
+                                    width: i == root.color-index ? parent.width - 6px : parent.width;
+                                    height: self.width;
+                                    border-radius: self.width / 2;
+                                    background: i == 0 ? transparent : c;
+                                    border-width: i == 0 ? 5px : 0px;
+                                    border-color: root.calendar-colors[root.calendar-index];
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.color-index = i; }
+                                }
                             }
                         }
                     }

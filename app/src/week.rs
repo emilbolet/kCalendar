@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
-use kcalendar_core::model::{Calendar, When};
+use kcalendar_core::model::{Calendar, Event, When};
 use kcalendar_core::recur;
 use kcalendar_core::store::{StoredEvent, StoredTask};
 
@@ -56,20 +56,26 @@ pub fn writable_ids(cals: &[Calendar]) -> std::collections::HashSet<i64> {
 }
 
 pub fn parse_color(hex: &str) -> (u8, u8, u8) {
-    let h = hex.trim_start_matches('#');
+    try_color(hex).unwrap_or(FALLBACK_COLOR)
+}
+
+/// An event's colour: its own when it has one, else `calendar` (its calendar's).
+pub fn event_color(ev: &Event, calendar: (u8, u8, u8)) -> (u8, u8, u8) {
+    ev.color.as_deref().and_then(try_color).unwrap_or(calendar)
+}
+
+fn try_color(hex: &str) -> Option<(u8, u8, u8)> {
+    let h = hex.trim().trim_start_matches('#');
     let h: String = if h.len() == 3 {
         h.chars().flat_map(|c| [c, c]).collect()
     } else {
         h.to_string()
     };
-    if h.len() != 6 {
-        return FALLBACK_COLOR;
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
     }
-    let p = |i: usize| u8::from_str_radix(&h[i..i + 2], 16);
-    match (p(0), p(2), p(4)) {
-        (Ok(r), Ok(g), Ok(b)) => (r, g, b),
-        _ => FALLBACK_COLOR,
-    }
+    let p = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some((p(0)?, p(2)?, p(4)?))
 }
 
 /// Dark or light text for a background, by relative luminance.
@@ -104,10 +110,13 @@ pub fn layout(
 
     for row in events {
         let ev = &row.event;
-        let color = colors
-            .get(&ev.calendar_id)
-            .copied()
-            .unwrap_or(FALLBACK_COLOR);
+        let color = event_color(
+            ev,
+            colors
+                .get(&ev.calendar_id)
+                .copied()
+                .unwrap_or(FALLBACK_COLOR),
+        );
         let editable = writable.contains(&ev.calendar_id);
         let error = row.error.is_some();
         let title_of = |text: &str| {
@@ -293,6 +302,7 @@ mod tests {
                 meet_url: None,
                 attendees: vec![],
                 alarms: vec![],
+                color: None,
                 exceptions: Default::default(),
             },
             server_raw: None,
@@ -394,6 +404,13 @@ mod tests {
         assert_eq!(parse_color("#3584e4"), (0x35, 0x84, 0xe4));
         assert_eq!(parse_color("fff"), (255, 255, 255));
         assert_eq!(parse_color("nope"), FALLBACK_COLOR);
+        let mut ev = timed(1, 7, 9, 0, 10, 0).event;
+        let cal = (1, 2, 3);
+        assert_eq!(event_color(&ev, cal), cal, "none: the calendar's");
+        ev.color = Some("#f97207".into());
+        assert_eq!(event_color(&ev, cal), (0xf9, 0x72, 0x07));
+        ev.color = Some("bogus".into());
+        assert_eq!(event_color(&ev, cal), cal, "unreadable: the calendar's");
         assert_eq!(text_on((255, 255, 255)), (26, 26, 26));
     }
 }

@@ -179,6 +179,18 @@ Format from the web app's JS (calendar.infomaniak.com `main.*.js` / `937.*.js`),
   - Negative `minutesBefore` is accepted (`-5` was stored); kCalendar sends 0 and up only.
   - The other preferences (in `data.preferences` of the GET) stay as they were.
 
+## Event colour (`color`), tried against the real API (2026-12-08, a throw-away event, deleted afterwards)
+
+- An event's own colour; `null` = the calendar's. In the list, GET and the POST/PUT answers.
+- **Format: `#` and 6 lowercase hex digits** (`#f97207`). `#F97207`, `f97207` and `#abc` → 422
+  `validation_rule_regex` ("The color field format is invalid."). Any such colour is accepted
+  (`#123456` too), not only the apps' presets (see "What Infomaniak's own apps do").
+- POST takes it as well as PUT.
+- **A PUT without `color` clears it**, as do `null` and `""`. Like `alarms`: every PUT must send it.
+- Infomaniak's apps offer the calendar's colour ("Default") and nine presets: `#f97207` orange,
+  `#ecb306` yellow, `#83bb03` lime, `#23a662` emerald, `#0c93eb` blue, `#9346ff` purple, `#d734cc`
+  magenta, `#b87138` brown, `#62748e` gray.
+
 ## Tasks (to-dos), tried against the real API (2026-12-06, throw-away tasks, deleted afterwards)
 
 - **What the web app does** (its JS): a task is an event with `"type": "todo"` (other types:

@@ -372,6 +372,7 @@ mod tests {
                     },
                 ],
                 alarms: vec![],
+                color: None,
                 exceptions: Default::default(),
             },
             server_raw: None,

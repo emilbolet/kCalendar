@@ -287,6 +287,7 @@ fn card(row: &StoredEvent, occ: &When, cals: &[Calendar]) -> Details {
         .find(|c| c.id == row.event.calendar_id)
         .map(|c| week::parse_color(&c.color))
         .unwrap_or(week::FALLBACK_COLOR);
+    let color = week::event_color(&row.event, color);
     let d = details::details(row, occ, cals, color);
     let people: Vec<Person> = d
         .people

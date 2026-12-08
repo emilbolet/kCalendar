@@ -171,6 +171,7 @@ mod tests {
                 meet_url: None,
                 attendees: vec![],
                 alarms,
+                color: None,
                 exceptions: Default::default(),
             },
             server_raw: None,

@@ -141,6 +141,7 @@ mod tests {
             meet_url: None,
             attendees: vec![],
             alarms: vec![],
+            color: None,
             exceptions: Default::default(),
         };
         // the occurrence of 3 December, dragged half an hour later

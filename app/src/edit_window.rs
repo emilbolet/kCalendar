@@ -11,8 +11,8 @@ use kcalendar_core::store::PushRequest;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::editor::{
-    alarms_of, guest_line, repeat_labels, suggestions, typed_addresses, AlarmField, Ends, Form,
-    Repeat, ALARM_KINDS, ALARM_UNITS,
+    alarms_of, color_choices, color_name, guest_line, repeat_labels, suggestions, typed_addresses,
+    AlarmField, Ends, Form, Repeat, ALARM_KINDS, ALARM_UNITS,
 };
 use crate::view::{first_of_month, Nav, View};
 use crate::week::monday_of;
@@ -45,6 +45,8 @@ pub struct Editor {
     alarms: Vec<AlarmField>,
     /// The calendars offered, in the order of the combo box: writable ones only.
     cals: Vec<Calendar>,
+    /// The colour swatches, in order (`editor::color_choices`).
+    colors: Vec<Option<String>>,
     last_start: Option<NaiveDateTime>,
     last_all_day: bool,
     /// The date picker: the month it shows, and the date of the field that opened it.
@@ -64,6 +66,11 @@ impl Editor {
         }
         let mut f = read_form(&self.win, &self.cals);
         f.guests = self.guests.clone();
+        f.color = self
+            .colors
+            .get(self.win.get_color_index().max(0) as usize)
+            .cloned()
+            .flatten();
         match alarms_of(&self.alarms) {
             Ok(a) => f.alarms = a,
             Err(msg) => {
@@ -307,6 +314,7 @@ fn read_form(win: &EditorWindow, cals: &[Calendar]) -> Form {
         },
         notify: win.get_notify(),
         alarms: vec![], // kept by the Editor
+        color: None,    // kept by the Editor
     }
 }
 
@@ -396,6 +404,15 @@ impl Slot {
             .into(),
         );
         write_form(&win, &form, &cals);
+        let (colors, color_at) = color_choices(form.color.as_deref());
+        win.set_color_choices(ModelRc::new(VecModel::from(
+            colors
+                .iter()
+                .map(|c| color_of(c.as_deref().map(week::parse_color).unwrap_or_default()))
+                .collect::<Vec<_>>(),
+        )));
+        win.set_color_names(strings(colors.iter().map(|c| color_name(c.as_deref()))));
+        win.set_color_index(color_at as i32);
         win.set_meet_url(
             target
                 .orig
@@ -611,6 +628,7 @@ impl Slot {
             suggested: vec![],
             alarms: form.alarms.iter().map(AlarmField::from_alarm).collect(),
             cals,
+            colors,
             last_start,
             last_all_day: form.all_day,
             picker_month: form.start_date,
