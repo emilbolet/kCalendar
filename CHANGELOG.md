@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.12.0)
+## 0.12.0 (2026-12-08)
 
 - A ☰ button at the left of the toolbar shows or hides the sidebar (mini calendar, calendars,
   tasks). In a wide window the choice is remembered; in a narrow one, where the sidebar used to be
