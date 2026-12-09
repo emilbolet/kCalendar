@@ -15,3 +15,8 @@ __pycache__/
 *.pdb
 **/mutants.out*/
 rustc-ice-*.txt
+
+# Agent skills installed locally (npx skills add): not part of the project
+/.agents/
+/.claude/
+/skills-lock.json
