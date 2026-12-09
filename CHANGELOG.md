@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.14.0)
+## 0.14.0 (2026-12-09)
 
 - An e-mail reminder can be sent again every hour, day or week until it is acknowledged, as in
   kSuite's web calendar: choose it under the reminder line in the event's editor. kSuite keeps this
