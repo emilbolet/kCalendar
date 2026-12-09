@@ -41,18 +41,28 @@ fn name(data_dir: &Path) -> std::io::Result<Name<'static>> {
     }
 }
 
-/// Where the socket file goes: the session's runtime folder (private to the user, tmpfs) when
-/// there is one, else the data folder (written only by its owner).
+/// Where the socket file goes: a folder of this user's that nobody else can write to. Linux: the
+/// session's runtime folder (`$XDG_RUNTIME_DIR`, tmpfs); macOS: `$TMPDIR` (per user there, under
+/// /var/folders, and short: socket paths may not exceed 104 bytes). Else the data folder.
 #[cfg(unix)]
 fn socket_dir(data_dir: &Path) -> std::io::Result<std::path::PathBuf> {
-    #[cfg(target_os = "linux")]
-    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from) {
-        if dir.is_absolute() && dir.is_dir() {
-            return Ok(dir);
-        }
-    }
+    use std::os::unix::fs::MetadataExt;
     std::fs::create_dir_all(data_dir)?;
-    Ok(data_dir.to_path_buf())
+    // the data folder was made by this user: its owner is who we are
+    let me = std::fs::metadata(data_dir)?.uid();
+    let private = |dir: &Path| {
+        dir.is_absolute()
+            && std::fs::metadata(dir)
+                .is_ok_and(|m| m.is_dir() && m.uid() == me && m.mode() & 0o022 == 0)
+    };
+    #[cfg(target_os = "linux")]
+    let session = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+    #[cfg(not(target_os = "linux"))]
+    let session = Some(std::env::temp_dir());
+    match session {
+        Some(dir) if private(&dir) => Ok(dir),
+        _ => Ok(data_dir.to_path_buf()),
+    }
 }
 
 /// `None` when another kCalendar runs for `data_dir`: it was asked to show itself, so exit.
@@ -123,6 +133,8 @@ mod tests {
 
     /// The listeners of these tests live on in their threads: take their socket files away.
     fn remove_socket(dir: &Path) {
+        #[cfg(not(unix))]
+        let _ = dir;
         #[cfg(unix)]
         for d in [dir, &dir.join("other")] {
             let mut h = DefaultHasher::new();
@@ -173,9 +185,15 @@ mod tests {
     #[test]
     fn the_socket_lives_in_a_private_folder() {
         let dir = std::env::temp_dir().join(format!("kcalendar-where-test-{}", std::process::id()));
+        use std::os::unix::fs::MetadataExt;
         let path = socket_dir(&dir).unwrap();
         assert_ne!(path, std::path::Path::new("/tmp"));
-        assert!(path == dir || std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|r| path == *r));
+        let m = std::fs::metadata(&path).unwrap();
+        let me = std::fs::metadata(&dir).unwrap().uid();
+        assert_eq!(m.uid(), me, "our own folder");
+        if path != dir {
+            assert_eq!(m.mode() & 0o022, 0, "nobody else may write there");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

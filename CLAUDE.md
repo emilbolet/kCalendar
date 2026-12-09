@@ -99,8 +99,9 @@ app/                kcalendar: the Slint UI
   src/tray.rs       tray icon (Linux: ksni StatusNotifierItem; Windows: tray-icon, its events read by a
                     timer on the UI thread): Open, New event, Sync now, Start at login, Quit
   src/instance.rs   one instance per data folder (interprocess local socket: on Unix a socket file in
-                    $XDG_RUNTIME_DIR or the data folder, never /tmp or an abstract name, which another
-                    account could take first; a named pipe on Windows); a second start shows the first;
+                    $XDG_RUNTIME_DIR (Linux) / $TMPDIR (macOS) if private, else the data folder; never
+                    /tmp or an abstract name, which another account could take first; a named pipe
+                    on Windows); a second start shows the first;
                     wait_until_free() for --after-update (the old version is still quitting)
   src/autostart.rs  start at login with --background (.desktop / LaunchAgent / Run key via reg.exe)
   src/notify.rs     reminder notifications (notify-rust); Linux: Join kMeet / click opens the day; Windows: our
