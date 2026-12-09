@@ -19,11 +19,13 @@ export struct Day {
 }
 
 // a reminder line (Rust: editor::AlarmField): number, unit (minutes / hours / days), how (notification /
-// e-mail); `fixed` = the text of one this window cannot edit (a webhook made on the web)
+// e-mail), the e-mail's repeat; `fixed` = the text of one this window cannot edit (a webhook made on
+// the web)
 export struct ReminderRow {
     number: string,
     unit: int,
     kind: int,
+    repeat: int,
     fixed: string,
 }
 
@@ -47,8 +49,18 @@ export component ReminderLine inherits VerticalLayout {
     in property <ReminderRow> line;
     in property <[string]> units;
     in property <[string]> kinds;
-    callback changed(string, int, int);
+    // the e-mail repeats; empty = none offered (Settings: default reminders have no repeat)
+    in property <[string]> repeats;
+    // number, unit, kind, repeat as they are now
+    callback changed(string, int, int, int);
     callback remove();
+    // the line as typed: the model is rebuilt only when lines come and go
+    property <string> typed-number: root.line.number;
+    property <int> typed-unit: root.line.unit;
+    property <int> typed-kind: root.line.kind;
+    property <int> typed-repeat: root.line.repeat;
+    function tell() { root.changed(root.typed-number, root.typed-unit, root.typed-kind, root.typed-repeat); }
+    spacing: 4px;
     if root.line.fixed != "": HorizontalLayout {
         spacing: 8px;
         Text {
@@ -66,30 +78,58 @@ export component ReminderLine inherits VerticalLayout {
     }
     if root.line.fixed == "": HorizontalLayout {
         spacing: 6px;
-        num := LineEdit {
+        LineEdit {
             text: root.line.number;
             input-type: number;
             width: 56px;
-            edited(t) => { root.changed(t, unit.current-index, kind.current-index); }
+            edited(t) => { root.typed-number = t; root.tell(); }
         }
         // the styles' combo boxes are wide by default: the line must fit the editor's 460 px (and
         // Settings' column)
-        unit := ComboBox {
+        ComboBox {
             width: 136px;
             model: root.units;
             current-index: root.line.unit;
-            selected => { root.changed(num.text, unit.current-index, kind.current-index); }
+            selected => { root.typed-unit = self.current-index; root.tell(); }
         }
-        kind := ComboBox {
+        ComboBox {
             model: root.kinds;
             current-index: root.line.kind;
             min-width: 110px;
             horizontal-stretch: 1;
-            selected => { root.changed(num.text, unit.current-index, kind.current-index); }
+            selected => { root.typed-kind = self.current-index; root.tell(); }
         }
         VerticalLayout {
             alignment: center;
             RemoveButton { clicked => { root.remove(); } }
+        }
+    }
+    // an e-mail can come again until it is acknowledged (kSuite's repeat)
+    if root.line.fixed == "" && root.typed-kind == 1 && root.repeats.length > 0: HorizontalLayout {
+        spacing: 6px;
+        Text {
+            text: "Send";
+            color: Palette.foreground;
+            opacity: 0.75;
+            font-size: 12px;
+            width: 56px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        ComboBox {
+            width: 136px;
+            model: root.repeats;
+            current-index: root.typed-repeat;
+            selected => { root.typed-repeat = self.current-index; root.tell(); }
+        }
+        Text {
+            text: root.typed-repeat == 0 ? "" : "until it is acknowledged";
+            color: Palette.foreground;
+            opacity: 0.65;
+            font-size: 12px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
         }
     }
 }
@@ -224,8 +264,9 @@ export component EditorWindow inherits Window {
     in property <[ReminderRow]> reminders;
     in property <[string]> reminder-units;
     in property <[string]> reminder-kinds;
+    in property <[string]> reminder-repeats;
     in property <bool> can-add-reminder;
-    callback reminder-changed(int, string, int, int);
+    callback reminder-changed(int, string, int, int, int);
     callback reminder-added();
     callback reminder-removed(int);
     // "This is a repeating event: ..." when editing a series
@@ -587,7 +628,8 @@ export component EditorWindow inherits Window {
                                 line: r;
                                 units: root.reminder-units;
                                 kinds: root.reminder-kinds;
-                                changed(n, u, k) => { root.reminder-changed(i, n, u, k); }
+                                repeats: root.reminder-repeats;
+                                changed(n, u, k, r) => { root.reminder-changed(i, n, u, k, r); }
                                 remove => { root.reminder-removed(i); }
                             }
                             HorizontalLayout {

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (0.14.0)
+
+- An e-mail reminder can be sent again every hour, day or week until it is acknowledged, as in
+  kSuite's web calendar: choose it under the reminder line in the event's editor. kSuite keeps this
+  per event only, so the default reminders in Settings have no repeat. A notification reminder
+  never repeats.
+
 ## 0.13.0 (2026-12-09)
 
 - The editor says that a kMeet room's options (waiting room, password, …) can only be chosen when

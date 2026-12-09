@@ -87,7 +87,8 @@ app/                kcalendar: the Slint UI
                     (suggestions, typed addresses), finish() = attendees + kMeet + PushRequest, the colour
                     swatches (EVENT_COLORS: Infomaniak's apps' presets; color_choices()); unit-tested
   src/edit_window.rs  opens EditorWindow and moves values between it and Form (Hooks: save, delete); the
-                    reminder lines (editor::AlarmField, up to 5; webhooks shown, not edited)
+                    reminder lines (editor::AlarmField, up to 5; an e-mail's repeat (ALARM_REPEATS, the
+                    API's `snooze`) on a second row, not in Settings; webhooks shown, not edited)
   src/drag.rs       what a drag does: moved() (days + minutes on the local wall clock), apply() (a series
                     moves as a whole), unit-tested; the views report the deltas, main.rs asks first when
                     the event repeats or has participants
@@ -255,12 +256,11 @@ packages are built on Ubuntu 22.04 (glibc 2.35): don't move them to a newer runn
 2. Updates: first real run of Update now on macOS (only unit-tested in CI so far). Done: check
    + notice, Update now, the APT repository (0.4.0 → 0.5.0 through it on Linux Mint), Update now on
    Windows (0.11.0 → 0.12.0 on a real machine).
-3. Reminders: the repeat (`snooze`) of e-mail reminders (kept, not editable). Done: the account's
-   default reminders, edited in Preferences.
-4. Packaging: Windows code signing, macOS signing/notarisation, Flatpak. Done: GitHub releases
+3. Packaging: Windows code signing, macOS signing/notarisation, Flatpak. Done: GitHub releases
    (release.yml) with .deb + AppImage (x86_64, arm64), Windows installer (Inno Setup, unsigned) + zip,
    unsigned macOS dmg. The installer is not built locally (no Inno Setup on Linux): try it with the
    Release workflow's manual run.
 
 Not possible (tried, docs/infomaniak-api.md): changing a kMeet room's options after it is made, or
-giving an existing event a room with options (the API can only make a room together with a new event).
+giving an existing event a room with options (the API can only make a room together with a new event);
+a repeat for the default reminders (kSuite keeps none: only an event's e-mail reminder repeats).

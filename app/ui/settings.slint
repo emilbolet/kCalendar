@@ -122,7 +122,8 @@ export component SettingsWindow inherits Window {
     in property <bool> can-add-reminder;
     // a line that is not a number: not saved until it is
     in property <string> reminder-error;
-    callback reminder-changed(int, string, int, int);
+    // number, unit, kind, repeat (none here: default reminders have no repeat)
+    callback reminder-changed(int, string, int, int, int);
     callback reminder-added();
     callback reminder-removed(int);
 
@@ -267,7 +268,7 @@ export component SettingsWindow inherits Window {
                                 line: r;
                                 units: root.reminder-units;
                                 kinds: root.reminder-kinds;
-                                changed(n, u, k) => { root.reminder-changed(i, n, u, k); }
+                                changed(n, u, k, r) => { root.reminder-changed(i, n, u, k, r); }
                                 remove => { root.reminder-removed(i); }
                             }
                             if root.reminders.length == 0: Para { text: "None: new events start without a reminder."; opacity: 0.7; }
@@ -280,7 +281,7 @@ export component SettingsWindow inherits Window {
                             }
                             if root.reminder-error != "": ErrorText { text: root.reminder-error; }
                             Hint {
-                                text: "New events start with these, here and on your other devices (they are saved in your kSuite calendar settings). Each event keeps its own: change those in the event.";
+                                text: "New events start with these, here and on your other devices (they are saved in your kSuite calendar settings). Each event keeps its own: change those in the event, where an e-mail can also be sent again until it is acknowledged (kSuite keeps no repeat for these defaults).";
                             }
                         }
                     }

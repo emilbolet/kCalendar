@@ -221,7 +221,8 @@ impl SettingsPanel {
         w.set_reminder_kinds(strings(ALARM_KINDS.iter().map(|l| l.to_string())));
         w.on_reminder_changed({
             let (weak, this) = (w.as_weak(), self.clone());
-            move |i, number, unit, kind| {
+            // no repeat here: the API's default reminders have none
+            move |i, number, unit, kind, _repeat| {
                 let Some(w) = weak.upgrade() else { return };
                 if let Some(a) = this.alarms.borrow_mut().get_mut(i as usize) {
                     a.number = number.into();

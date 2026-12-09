@@ -193,6 +193,14 @@ Format from the web app's JS (calendar.infomaniak.com `main.*.js` / `937.*.js`),
   `EMAIL` (Infomaniak sends it), `WEBHOOK` (`type_extra` / `extra` = the webhook's id), `SMS` exists in
   the JS but is not offered. `snooze` (`NOSNOOZE`/null, `HOURLY`, `DAILY`, `WEEKLY`): repeat until
   acknowledged, e-mail and webhook only (the web sends null for DISPLAY).
+- **`snooze` on the real API** (tried 2026-12-09, a throw-away event, deleted afterwards):
+  `HOURLY`, `DAILY`, `WEEKLY` are stored and read back as sent; `NOSNOOZE`, `""`, null and a
+  missing key all store null (= once). Anything else is refused: 422 `The selected alarms.0.snooze
+  is invalid` (`BOGUS`, `MONTHLY`, and lowercase `hourly`). The server also stores a `snooze` on a
+  DISPLAY alarm; the web app never sends one and kCalendar doesn't either (what an app should do
+  with a repeating notification is not defined). Default reminders have no `snooze` (below), so a
+  repeat can only be set per event. kCalendar offers it on e-mail lines of the editor; a webhook's
+  repeat is kept as it is.
 - The web form allows 5 alarms (the server error text says 10: `maximum_alarm_reached`).
 - All-day events: `minutesBefore` counts from 00:00 of the first day (900 = 09:00 the day before).
 - Alarms belong to the whole series (no per-occurrence alarms seen).

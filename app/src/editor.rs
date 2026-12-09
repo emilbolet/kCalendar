@@ -761,6 +761,23 @@ pub const ALARM_UNITS: [(&str, i64); 3] = [
 /// How a reminder line reaches you; a webhook is only shown (`AlarmField::fixed`).
 pub const ALARM_KINDS: [&str; 2] = ["Notification", "E-mail"];
 
+/// An e-mail reminder's repeat until it is acknowledged (the API's `snooze`; these are all it
+/// takes, docs/infomaniak-api.md). Only per event: default reminders have no repeat.
+pub const ALARM_REPEATS: [(&str, Option<&str>); 4] = [
+    ("Once", None),
+    ("Every hour", Some("HOURLY")),
+    ("Every day", Some("DAILY")),
+    ("Every week", Some("WEEKLY")),
+];
+
+/// The index in `ALARM_REPEATS` of a `snooze` (an unknown one reads as once).
+pub fn repeat_index(snooze: Option<&str>) -> usize {
+    ALARM_REPEATS
+        .iter()
+        .position(|(_, s)| *s == snooze)
+        .unwrap_or(0)
+}
+
 /// A reminder line of the editor, as typed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlarmField {
@@ -769,7 +786,9 @@ pub struct AlarmField {
     pub unit: usize,
     /// Index in `ALARM_KINDS`.
     pub kind: usize,
-    /// The alarm it shows: its repeat (`snooze`) and webhook stay when the line is saved.
+    /// Index in `ALARM_REPEATS`: e-mails only (a notification never repeats).
+    pub repeat: usize,
+    /// The alarm it shows: a webhook stays as it was when the line is saved.
     pub orig: Option<Alarm>,
 }
 
@@ -780,6 +799,7 @@ impl AlarmField {
             number: "10".into(),
             unit: 0,
             kind: 0,
+            repeat: 0,
             orig: None,
         }
     }
@@ -793,6 +813,7 @@ impl AlarmField {
                 .position(|(_, m)| *m == unit_minutes(unit))
                 .unwrap_or(0),
             kind: usize::from(a.kind == AlarmKind::Email),
+            repeat: repeat_index(a.snooze.as_deref()),
             orig: Some(a.clone()),
         }
     }
@@ -827,12 +848,11 @@ impl AlarmField {
         } else {
             AlarmKind::Display
         };
-        // an e-mail keeps its repeat (set on the web); a notification never repeats
-        let snooze = self
-            .orig
-            .as_ref()
-            .filter(|o| o.kind == kind)
-            .and_then(|o| o.snooze.clone());
+        // a notification never repeats (the web app sends none either)
+        let snooze = match kind {
+            AlarmKind::Email => ALARM_REPEATS[self.repeat.min(3)].1.map(str::to_string),
+            _ => None,
+        };
         Ok(Alarm {
             minutes: n * ALARM_UNITS[self.unit.min(2)].1,
             kind,
@@ -1358,6 +1378,7 @@ mod tests {
             number: n.into(),
             unit,
             kind,
+            repeat: 0,
             orig: None,
         };
         assert_eq!(AlarmField::new().to_alarm(), Ok(Alarm::display(10)));
@@ -1379,10 +1400,37 @@ mod tests {
             extra: None,
         };
         let mut f = AlarmField::from_alarm(&repeating);
-        assert_eq!((f.number.as_str(), f.unit, f.kind), ("2", 2, 1));
+        assert_eq!(
+            (f.number.as_str(), f.unit, f.kind, f.repeat),
+            ("2", 2, 1, 2)
+        );
         assert_eq!(f.to_alarm(), Ok(repeating.clone()));
         f.kind = 0;
         assert_eq!(f.to_alarm(), Ok(Alarm::display(2880)));
+        // ... and back: the repeat chosen is still there
+        f.kind = 1;
+        assert_eq!(f.to_alarm(), Ok(repeating.clone()));
+
+        // the repeat is chosen on the line: each choice is one the API takes
+        let mut mail = line("1", 2, 1);
+        let sent: Vec<_> = (0..ALARM_REPEATS.len())
+            .map(|r| {
+                mail.repeat = r;
+                mail.to_alarm().unwrap().snooze
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                None,
+                Some("HOURLY".into()),
+                Some("DAILY".into()),
+                Some("WEEKLY".into())
+            ]
+        );
+        assert_eq!(repeat_index(Some("WEEKLY")), 3);
+        assert_eq!(repeat_index(Some("MONTHLY")), 0);
+        assert_eq!(repeat_index(None), 0);
         let f = AlarmField::from_alarm(&Alarm::display(90));
         assert_eq!((f.number.as_str(), f.unit), ("90", 0));
 

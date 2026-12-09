@@ -130,6 +130,9 @@ impl AlarmKind {
     }
 }
 
+/// The repeats (`snooze`) the API takes besides none (docs/infomaniak-api.md, Reminders).
+pub const SNOOZES: [&str; 3] = ["HOURLY", "DAILY", "WEEKLY"];
+
 /// One reminder (docs/infomaniak-api.md, Reminders).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Alarm {
@@ -169,9 +172,13 @@ impl Alarm {
     /// The write shape: the read shape sent back is refused (422), see docs/infomaniak-api.md.
     pub fn to_api(&self) -> Value {
         let (number, unit) = minutes_in_units(self.minutes);
+        // only what the API takes: anything else would get every PUT of the event refused
         let snooze = match self.kind {
             AlarmKind::Display => None,
-            _ => self.snooze.clone(),
+            _ => self
+                .snooze
+                .clone()
+                .filter(|s| SNOOZES.contains(&s.as_str())),
         };
         json!({
             "uuid": "",
@@ -893,6 +900,15 @@ mod tests {
         let mut n = Alarm::display(5);
         n.snooze = Some("DAILY".into());
         assert_eq!(n.to_api()["snooze"], Value::Null);
+        // an e-mail sends its repeat, but only one the API takes (422 for the rest)
+        let mut mail = Alarm {
+            kind: AlarmKind::Email,
+            snooze: Some("WEEKLY".into()),
+            ..Alarm::display(60)
+        };
+        assert_eq!(mail.to_api()["snooze"], "WEEKLY");
+        mail.snooze = Some("hourly".into());
+        assert_eq!(mail.to_api()["snooze"], Value::Null);
     }
 
     #[test]

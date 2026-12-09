@@ -12,7 +12,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::editor::{
     alarms_of, color_choices, color_name, guest_line, repeat_labels, suggestions, typed_addresses,
-    AlarmField, Ends, Form, Repeat, ALARM_KINDS, ALARM_UNITS,
+    AlarmField, Ends, Form, Repeat, ALARM_KINDS, ALARM_REPEATS, ALARM_UNITS,
 };
 use crate::view::{first_of_month, Nav, View};
 use crate::week::monday_of;
@@ -270,6 +270,7 @@ pub fn reminder_rows(fields: &[AlarmField]) -> ModelRc<ReminderRow> {
             number: a.number.clone().into(),
             unit: a.unit as i32,
             kind: a.kind as i32,
+            repeat: a.repeat as i32,
             fixed: a.fixed().unwrap_or_default().into(),
         })
         .collect();
@@ -361,6 +362,7 @@ fn write_form(win: &EditorWindow, f: &Form, cals: &[Calendar]) {
     win.set_k_e2ee(f.kmeet_options.e2ee);
     win.set_reminder_units(strings(ALARM_UNITS.iter().map(|(l, _)| l.to_string())));
     win.set_reminder_kinds(strings(ALARM_KINDS.iter().map(|l| l.to_string())));
+    win.set_reminder_repeats(strings(ALARM_REPEATS.iter().map(|(l, _)| l.to_string())));
 }
 
 impl Slot {
@@ -490,12 +492,13 @@ impl Slot {
             }
         });
         let slot = self.clone();
-        win.on_reminder_changed(move |i, number, unit, kind| {
+        win.on_reminder_changed(move |i, number, unit, kind, repeat| {
             if let Some(ed) = slot.0.borrow_mut().as_mut() {
                 if let Some(a) = ed.alarms.get_mut(i as usize) {
                     a.number = number.into();
                     a.unit = unit.max(0) as usize;
                     a.kind = kind.max(0) as usize;
+                    a.repeat = repeat.max(0) as usize;
                 }
             }
         });

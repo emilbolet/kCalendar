@@ -66,7 +66,7 @@ def alarms_in(body):
     """The read shape of the alarms a POST/PUT sends (the write shape: number + unit + type). Like the
     real API, a body without `alarms` leaves the event with none."""
     return [alarm_out(a["number"] * ALARM_UNITS[a["unit"]], a["type"],
-                      None if a.get("snooze") in (None, "NOSNOOZE") else a["snooze"], a.get("type_extra"))
+                      None if a.get("snooze") in (None, "", "NOSNOOZE") else a["snooze"], a.get("type_extra"))
             for a in body.get("alarms") or []]
 
 
@@ -84,6 +84,9 @@ def body_errors(body):
                           else f"The selected alarms.{i}.unit is invalid.")
         if a.get("type") not in ("DISPLAY", "EMAIL", "WEBHOOK"):
             errors.append(f"The alarms.{i}.type field is required.")
+        # the repeat (seen 2026-12-09): these four, null, "" or no key; case counts ("hourly" refused)
+        if a.get("snooze") not in (None, "", "NOSNOOZE", "HOURLY", "DAILY", "WEEKLY"):
+            errors.append(f"The selected alarms.{i}.snooze is invalid.")
     if "location" in body and not (isinstance(body["location"], str) and body["location"].strip()):
         errors.append("The location field must be a string.")
     # an event's colour (seen 2026-12-08): "#" + 6 lowercase hex digits; null and "" clear it
