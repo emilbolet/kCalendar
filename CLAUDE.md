@@ -252,8 +252,9 @@ packages are built on Ubuntu 22.04 (glibc 2.35): don't move them to a newer runn
 
 1. Tray on macOS (`tray-icon` crate, as on Windows; until then closing the window quits there).
    Windows/macOS notifications have no buttons yet.
-2. Updates: first real run of Update now on Windows / macOS (only unit-tested in CI so far). Done: check
-   + notice, Update now, the APT repository (0.4.0 → 0.5.0 through it on Linux Mint).
+2. Updates: first real run of Update now on macOS (only unit-tested in CI so far). Done: check
+   + notice, Update now, the APT repository (0.4.0 → 0.5.0 through it on Linux Mint), Update now on
+   Windows (0.11.0 → 0.12.0 on a real machine).
 3. Reminders: the repeat (`snooze`) of e-mail reminders (kept, not editable). Done: the account's
    default reminders, edited in Preferences.
 4. Packaging: Windows code signing, macOS signing/notarisation, Flatpak. Done: GitHub releases
