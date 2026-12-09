@@ -673,6 +673,22 @@ pub struct KmeetOptions {
     pub e2ee: bool,
 }
 
+/// The meeting link to offer for opening, or None. The field comes from the server and may have
+/// been written by someone else (a shared calendar, an invitation), and opening hands it to the
+/// system (ShellExecute on Windows runs programs, paths and other URL schemes): only a plain
+/// `https://` link with a host passes.
+pub fn meet_link(url: &str) -> Option<&str> {
+    let u = url.trim();
+    let https = u
+        .get(..8)
+        .is_some_and(|s| s.eq_ignore_ascii_case("https://"));
+    let host = u.get(8..).and_then(|rest| rest.chars().next());
+    let plain = !u
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '"' | '<' | '>'));
+    (https && plain && host.is_some_and(|c| c.is_alphanumeric())).then_some(u)
+}
+
 /// A kMeet link without the room API (no options): `https://kmeet.infomaniak.com/cal-<16 random>`.
 pub fn random_kmeet_url() -> String {
     const ALPHABET: &[u8] = b"abcdefghijkmnpqrstuvwxyz23456789";
@@ -978,6 +994,35 @@ mod tests {
         let body = ev.to_api(Some(&base)).unwrap();
         assert_eq!(body["attendees"][0]["contactId"], 7);
         assert_eq!(body["attendees"][0]["state"], "ACCEPTED");
+    }
+
+    #[test]
+    fn only_plain_https_meeting_links_are_opened() {
+        for ok in [
+            "https://kmeet.infomaniak.com/abc-def",
+            "  HTTPS://kmeet.infomaniak.com/x  ",
+            "https://meet.example.org/room?x=1#y",
+        ] {
+            assert_eq!(meet_link(ok), Some(ok.trim()), "{ok}");
+        }
+        for bad in [
+            "",
+            "file:///home/me/run.sh",
+            "C:\\Windows\\System32\\calc.exe",
+            "\\\\host\\share\\x.exe",
+            "ms-settings:",
+            "search-ms:query=x",
+            "http://kmeet.infomaniak.com/plain",
+            "javascript:alert(1)",
+            "https://",
+            "https:///etc/passwd",
+            "https://host/a b",
+            "https://host/\"quoted\"",
+            "https://host/\\..\\x",
+            "https://host/\nnext",
+        ] {
+            assert_eq!(meet_link(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

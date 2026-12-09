@@ -134,7 +134,13 @@ where
         calendar: cal.map(|c| c.display_name()).unwrap_or_default(),
         reminder: String::new(),
         location: location.trim().to_string(),
-        meet_url: ev.meet_url.clone().unwrap_or_default(),
+        // only a link that is safe to open gets the Join button
+        meet_url: ev
+            .meet_url
+            .as_deref()
+            .and_then(kcalendar_core::model::meet_link)
+            .unwrap_or_default()
+            .to_string(),
         people: ev
             .attendees
             .iter()
@@ -407,6 +413,19 @@ mod tests {
             reminder_text(&[mail, Alarm::display(0)]),
             "Reminders: at the start, 1 day before by e-mail"
         );
+    }
+
+    #[test]
+    fn join_only_for_an_https_meeting_link() {
+        let mut r = row(None);
+        let card = |r: &StoredEvent| details_in(r, &r.event.when, &cal(false), (0, 0, 0), &cet());
+        r.event.meet_url = Some("https://kmeet.infomaniak.com/abc".into());
+        assert_eq!(card(&r).meet_url, "https://kmeet.infomaniak.com/abc");
+        // someone else's event (a shared calendar, an invitation) could hold anything
+        for bad in ["\\\\host\\share\\x.exe", "file:///tmp/x.sh", "ms-settings:"] {
+            r.event.meet_url = Some(bad.into());
+            assert_eq!(card(&r).meet_url, "", "no Join button for {bad}");
+        }
     }
 
     #[test]

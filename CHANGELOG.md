@@ -4,6 +4,13 @@
 
 - The editor says that a kMeet room's options (waiting room, password, …) can only be chosen when
   the meeting is made: Infomaniak offers no way to change them afterwards.
+- Security: "Join kMeet" (on the event card and in reminders) opens only plain https links. A
+  meeting link is written by whoever made the event (a shared calendar, an invitation), and other
+  kinds of links could have started programs, especially on Windows.
+- Security: on Linux and macOS another account on the same computer could keep kCalendar from
+  starting by taking the name it uses to find a running copy first. That name is now a file in a
+  folder only you can write to. A copy started while an older version still runs (after a .deb
+  upgrade, before you log out) doesn't see the old one: quit it first or log out and in.
 
 ## 0.12.0 (2026-12-08)
 

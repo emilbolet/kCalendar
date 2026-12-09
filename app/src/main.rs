@@ -691,7 +691,11 @@ fn main() -> Result<()> {
     });
 
     ui.on_join_meeting(|url| {
-        if let Err(e) = open::that_detached(url.as_str()) {
+        let Some(url) = kcalendar_core::model::meet_link(url.as_str()) else {
+            log::warn!("not opened: not an https link");
+            return;
+        };
+        if let Err(e) = open::that_detached(url) {
             log::error!("cannot open {url}: {e}");
         }
     });

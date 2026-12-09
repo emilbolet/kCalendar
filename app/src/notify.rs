@@ -100,7 +100,7 @@ fn show_blocking(due: &Due, ui: slint::Weak<AppWindow>) -> Result<(), notify_rus
     let (url, day) = (due.meet_url.clone(), due.day);
     handle.wait_for_action(move |action| match action {
         "join" => {
-            if let Some(url) = &url {
+            if let Some(url) = url.as_deref().and_then(kcalendar_core::model::meet_link) {
                 if let Err(e) = open::that_detached(url) {
                     log::error!("cannot open the kMeet link: {e}");
                 }

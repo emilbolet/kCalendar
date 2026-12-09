@@ -1,17 +1,25 @@
 //! One kCalendar per data folder. A second start hands over to the running one (which shows its
-//! window) and exits. A local socket: abstract namespace on Linux, a named pipe on Windows, a socket
-//! file in the temp folder on macOS.
+//! window) and exits. A local socket: on Unix a socket file in a folder only this user can write to
+//! (`$XDG_RUNTIME_DIR` on Linux, else the data folder), so another account on the computer can't
+//! take the name first and keep kCalendar from starting (an abstract socket or one in /tmp could
+//! be taken); a named pipe on Windows.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
+use std::time::Duration;
 
-use interprocess::local_socket::{
-    prelude::*, GenericNamespaced, ListenerOptions, Name, Stream, ToNsName,
-};
+use interprocess::local_socket::{prelude::*, ListenerOptions, Name, Stream};
+#[cfg(unix)]
+use interprocess::local_socket::{GenericFilePath, ToFsName};
+#[cfg(not(unix))]
+use interprocess::local_socket::{GenericNamespaced, ToNsName};
 
 const ACTIVATE: &str = "activate";
+/// A later start says one short line; anything longer or slower is not one.
+const MAX_LINE: u64 = 64;
+const READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The running instance's listener; `listen` serves it.
 pub struct First(interprocess::local_socket::Listener);
@@ -20,7 +28,31 @@ pub struct First(interprocess::local_socket::Listener);
 fn name(data_dir: &Path) -> std::io::Result<Name<'static>> {
     let mut h = DefaultHasher::new();
     data_dir.hash(&mut h);
-    format!("kcalendar-{:016x}.sock", h.finish()).to_ns_name::<GenericNamespaced>()
+    let file = format!("kcalendar-{:016x}.sock", h.finish());
+    #[cfg(unix)]
+    {
+        socket_dir(data_dir)?
+            .join(file)
+            .to_fs_name::<GenericFilePath>()
+    }
+    #[cfg(not(unix))]
+    {
+        file.to_ns_name::<GenericNamespaced>()
+    }
+}
+
+/// Where the socket file goes: the session's runtime folder (private to the user, tmpfs) when
+/// there is one, else the data folder (written only by its owner).
+#[cfg(unix)]
+fn socket_dir(data_dir: &Path) -> std::io::Result<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from) {
+        if dir.is_absolute() && dir.is_dir() {
+            return Ok(dir);
+        }
+    }
+    std::fs::create_dir_all(data_dir)?;
+    Ok(data_dir.to_path_buf())
 }
 
 /// `None` when another kCalendar runs for `data_dir`: it was asked to show itself, so exit.
@@ -69,8 +101,11 @@ pub fn listen(first: First, on_activate: impl Fn() + Send + 'static) {
         .name("instance".into())
         .spawn(move || {
             for conn in first.0.incoming().filter_map(Result::ok) {
+                // a silent or endless sender must not hold up the next start
+                let _ = conn.set_recv_timeout(Some(READ_TIMEOUT));
                 let mut line = String::new();
-                if BufReader::new(conn).read_line(&mut line).is_ok() && line.trim() == ACTIVATE {
+                let read = BufReader::new(conn.take(MAX_LINE)).read_line(&mut line);
+                if read.is_ok() && line.trim() == ACTIVATE {
                     on_activate();
                 }
             }
@@ -86,6 +121,20 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    /// The listeners of these tests live on in their threads: take their socket files away.
+    fn remove_socket(dir: &Path) {
+        #[cfg(unix)]
+        for d in [dir, &dir.join("other")] {
+            let mut h = DefaultHasher::new();
+            d.hash(&mut h);
+            if let Ok(sd) = socket_dir(d) {
+                let _ =
+                    std::fs::remove_file(sd.join(format!("kcalendar-{:016x}.sock", h.finish())));
+            }
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
     #[test]
     fn second_start_activates_the_first() {
         let dir =
@@ -97,6 +146,37 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(5)).expect("activated");
         // another data folder is another instance
         assert!(claim(&dir.join("other")).is_some());
+        remove_socket(&dir);
+    }
+
+    #[test]
+    fn a_silent_or_endless_caller_does_not_block_the_next_start() {
+        let dir = std::env::temp_dir().join(format!("kcalendar-slow-test-{}", std::process::id()));
+        let first = claim(&dir).expect("nothing runs yet").expect("socket");
+        let (tx, rx) = mpsc::channel();
+        listen(first, move || tx.send(()).unwrap());
+        let name = name(&dir).unwrap();
+        let _silent = Stream::connect(name.clone()).unwrap();
+        let mut endless = Stream::connect(name).unwrap();
+        let _ = endless.write_all(&[b'x'; 4096]);
+        assert!(claim(&dir).is_none(), "the next start still hands over");
+        rx.recv_timeout(READ_TIMEOUT * 3).expect("activated");
+        assert!(
+            rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "only once"
+        );
+        remove_socket(&dir);
+    }
+
+    /// The socket file is not in a folder others can write to (/tmp), and no abstract name.
+    #[cfg(unix)]
+    #[test]
+    fn the_socket_lives_in_a_private_folder() {
+        let dir = std::env::temp_dir().join(format!("kcalendar-where-test-{}", std::process::id()));
+        let path = socket_dir(&dir).unwrap();
+        assert_ne!(path, std::path::Path::new("/tmp"));
+        assert!(path == dir || std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|r| path == *r));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -122,5 +202,6 @@ mod tests {
             rx.recv_timeout(Duration::from_millis(300)).is_err(),
             "not activated"
         );
+        remove_socket(&dir);
     }
 }

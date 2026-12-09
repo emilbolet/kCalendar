@@ -98,7 +98,9 @@ app/                kcalendar: the Slint UI
                     forgets it
   src/tray.rs       tray icon (Linux: ksni StatusNotifierItem; Windows: tray-icon, its events read by a
                     timer on the UI thread): Open, New event, Sync now, Start at login, Quit
-  src/instance.rs   one instance per data folder (interprocess local socket); a second start shows the first;
+  src/instance.rs   one instance per data folder (interprocess local socket: on Unix a socket file in
+                    $XDG_RUNTIME_DIR or the data folder, never /tmp or an abstract name, which another
+                    account could take first; a named pipe on Windows); a second start shows the first;
                     wait_until_free() for --after-update (the old version is still quitting)
   src/autostart.rs  start at login with --background (.desktop / LaunchAgent / Run key via reg.exe)
   src/notify.rs     reminder notifications (notify-rust); Linux: Join kMeet / click opens the day; Windows: our
@@ -165,6 +167,9 @@ docs/infomaniak-api.md  what we know (and assume) about the API, keep it updated
   the day before (UNTIL), a new one is POSTed from there (COUNT reduced), later exceptions are
   queued on it as ops (they go once it has an id); saved by main.rs `save_split`. The editor's form opens from `editor::as_shown`.
 - **Read-only calendars** (`permission` not owner/write): never push to them.
+- **Links from event data** are written by others too (shared calendars, invitations): open them only
+  through `model::meet_link` (plain `https://`); `open::that` hands anything to the system, and
+  Windows runs programs, paths and other URL schemes.
 - Slint: keep pixel maths in `.slint`, logic and layout decisions in Rust (`week.rs`), tested.
 - Drags (timegrid.slint, month.slint): a press becomes a drag after 5 px; the box stays put and a
   ghost shows where it lands; on release the view reports days/minutes (`move-event`), never times.

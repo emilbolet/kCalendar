@@ -135,7 +135,11 @@ pub fn due<Z: TimeZone>(
                     ev.title.clone()
                 },
                 body,
-                meet_url: ev.meet_url.clone(),
+                meet_url: ev
+                    .meet_url
+                    .as_deref()
+                    .and_then(crate::model::meet_link)
+                    .map(str::to_string),
                 day: local(start).date_naive(),
             });
         }
