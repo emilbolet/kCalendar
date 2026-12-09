@@ -106,19 +106,35 @@ pub fn wait_until_free(data_dir: &Path, limit: std::time::Duration) {
 }
 
 /// Serves later starts on a thread of its own: `on_activate` for each.
+///
+/// Each caller is read on a short thread of its own, so a silent or endless one can't hold up the
+/// next start. The read timeout ends such a thread on Unix; Windows' named pipes have none, so
+/// there it waits until that caller goes away. The readers report to one thread that calls
+/// `on_activate`.
 pub fn listen(first: First, on_activate: impl Fn() + Send + 'static) {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let accept = move || {
+        for conn in first.0.incoming().filter_map(Result::ok) {
+            let tx = tx.clone();
+            let _ = std::thread::Builder::new()
+                .name("instance-read".into())
+                .spawn(move || {
+                    let _ = conn.set_recv_timeout(Some(READ_TIMEOUT));
+                    let mut line = String::new();
+                    let read = BufReader::new(conn.take(MAX_LINE)).read_line(&mut line);
+                    if read.is_ok() && line.trim() == ACTIVATE {
+                        let _ = tx.send(());
+                    }
+                });
+        }
+    };
     let spawned = std::thread::Builder::new()
         .name("instance".into())
-        .spawn(move || {
-            for conn in first.0.incoming().filter_map(Result::ok) {
-                // a silent or endless sender must not hold up the next start
-                let _ = conn.set_recv_timeout(Some(READ_TIMEOUT));
-                let mut line = String::new();
-                let read = BufReader::new(conn.take(MAX_LINE)).read_line(&mut line);
-                if read.is_ok() && line.trim() == ACTIVATE {
-                    on_activate();
-                }
-            }
+        .spawn(accept)
+        .and_then(|_| {
+            std::thread::Builder::new()
+                .name("instance-activate".into())
+                .spawn(move || rx.iter().for_each(|()| on_activate()))
         });
     if let Err(e) = spawned {
         log::warn!("single instance: {e}");
