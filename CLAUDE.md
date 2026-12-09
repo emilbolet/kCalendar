@@ -246,12 +246,14 @@ packages are built on Ubuntu 22.04 (glibc 2.35): don't move them to a newer runn
 
 1. Tray on macOS (`tray-icon` crate, as on Windows; until then closing the window quits there).
    Windows/macOS notifications have no buttons yet.
-2. Participants: kMeet options for an existing event's room (the API has no update for rooms?).
-3. Updates: first real run of Update now on Windows / macOS (only unit-tested in CI so far). Done: check
+2. Updates: first real run of Update now on Windows / macOS (only unit-tested in CI so far). Done: check
    + notice, Update now, the APT repository (0.4.0 → 0.5.0 through it on Linux Mint).
-4. Reminders: the repeat (`snooze`) of e-mail reminders (kept, not editable). Done: the account's
+3. Reminders: the repeat (`snooze`) of e-mail reminders (kept, not editable). Done: the account's
    default reminders, edited in Preferences.
-5. Packaging: Windows code signing, macOS signing/notarisation, Flatpak. Done: GitHub releases
+4. Packaging: Windows code signing, macOS signing/notarisation, Flatpak. Done: GitHub releases
    (release.yml) with .deb + AppImage (x86_64, arm64), Windows installer (Inno Setup, unsigned) + zip,
    unsigned macOS dmg. The installer is not built locally (no Inno Setup on Linux): try it with the
    Release workflow's manual run.
+
+Not possible (tried, docs/infomaniak-api.md): changing a kMeet room's options after it is made, or
+giving an existing event a room with options (the API can only make a room together with a new event).

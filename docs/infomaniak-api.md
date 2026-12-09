@@ -33,7 +33,10 @@ Responses are wrapped: `{"result": "success", "data": ...}`. Errors:
 | GET | `/1/calendar/pim/contact/all?with=emails` | `data[]` with `id`, `name`, `emails[]` |
 | POST | `/1/kmeet/rooms` | creates room + calendar event. Returns `hostname`, `name` (room URL = `https://{hostname}/{name}`), `event_id` |
 
-There is no DELETE for kMeet rooms: delete the calendar event instead.
+| GET | `/1/kmeet/rooms/{id}/settings` | a room's options (`id` = the POST answer's `id`, not its `name`); not used |
+
+There is no DELETE for kMeet rooms: delete the calendar event instead. There is no way to change a
+room's options either (see "Changing a room afterwards" below).
 
 ## Event fields (create/update body)
 
@@ -57,8 +60,35 @@ A room can also be just a URL: `https://kmeet.infomaniak.com/<unique-id>` (no AP
 How the app uses it: `POST /1/kmeet/rooms` makes the room and an event with just the title and times;
 then a `PUT` on that event (`event_id`) adds description, location, attendees, rule and
 `notifyAttendees`. A refused room (a token without the `kmeet` scope; status assumed 403, not yet seen)
-falls back to a plain link. Not yet seen against the real API: the answer's exact shape, and whether
-`notifyAttendees: true` on that PUT sends the invitations.
+falls back to a plain link. Not yet seen against the real API: whether `notifyAttendees: true` on that
+PUT sends the invitations.
+
+### The POST answer, seen against the real API (2026-12-09)
+
+`data{id (int, the settings' id), name (the room, last part of the URL), code (10 digits), event_id,
+hostname, ending_at (UTC ISO), created_at, updated_at, options{subject, start_audio_muted,
+enable_moderator_video, start_audio_only, lobby_enabled, password_enabled, e2ee_enabled}}`. The
+docs also list `user_id` and `options.enable_recording` / `drive_id`; neither came back. The event it
+makes has `meet_room_url` = the room URL, also in `external_meet_room_urls[]`,
+`has_video_conference_link: true`.
+
+### Changing a room afterwards: not possible (tried 2026-12-09, throw-away rooms, deleted)
+
+The developer docs (developer.infomaniak.com, kMeet) list only `POST /1/kmeet/rooms` and `GET
+/1/kmeet/rooms/{room_id}/settings`. On the real API:
+
+- `GET /1/kmeet/rooms/{id}/settings` with the POST answer's `id` → 200, the same fields plus
+  `deleted_at`. With the `name` → 404.
+- `PUT`, `PATCH`, `POST` on `/1/kmeet/rooms/{id}/settings` → **405** "Supported methods: GET,
+  HEAD" (same with the `name`). `PUT` / `PATCH /1/kmeet/rooms/{id}` → 404 (no such route). The
+  options stayed as they were.
+- `POST /1/kmeet/rooms` with `event_id` of an existing event: `event_id` is ignored, a second event
+  is made. So a room with options can't be given to an existing event either.
+- Deleting the event deletes the room's settings too (the GET gives 404 a few seconds later).
+- An event's GET has no settings id, only the URL; a room made on the web can't be looked up.
+
+So a room's options are set once, when the meeting is made. An existing event gets a plain link.
+Infomaniak's own apps don't set options at all (see below).
 
 ## Seen against the real API (2026-12-06): what POST/PUT refuse
 

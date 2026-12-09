@@ -451,9 +451,14 @@ export component EditorWindow inherits Window {
                     }
                     if root.kmeet && root.meet-url != "": Row {
                         Rectangle { }
-                        LineEdit {
-                            text: root.meet-url;
-                            read-only: true;
+                        VerticalLayout {
+                            spacing: 2px;
+                            LineEdit {
+                                text: root.meet-url;
+                                read-only: true;
+                            }
+                            // Infomaniak has no way to change a room once it is made
+                            Hint { text: "A room's options (waiting room, password, …) are chosen when the meeting is made and can't be changed afterwards."; }
                         }
                     }
                     if root.kmeet && root.meet-url == "" && root.is-new: Row {
@@ -469,7 +474,7 @@ export component EditorWindow inherits Window {
                     }
                     if root.kmeet && root.meet-url == "" && !root.is-new: Row {
                         Rectangle { }
-                        Hint { text: "A kMeet link is added when you save."; }
+                        Hint { text: "A kMeet link is added when you save. Room options (waiting room, password, …) can only be chosen for a new event."; }
                     }
                     Row {
                         Label { text: "People"; }
