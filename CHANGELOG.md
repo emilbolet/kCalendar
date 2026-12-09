@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.13.0)
+## 0.13.0 (2026-12-09)
 
 - The editor says that a kMeet room's options (waiting room, password, …) can only be chosen when
   the meeting is made: Infomaniak offers no way to change them afterwards.
